@@ -33,7 +33,428 @@
     winAccent: "#5ce6a8",
     loseAccent: "#e06c75",
     panelBg: "rgba(18, 23, 25, 0.78)",
+    // Clockmaker attic palette
+    wallDeep: "#1b1613",
+    wallMid: "#2a211b",
+    wallWarm: "#3a2c22",
+    panelDark: "#201915",
+    panelShadow: "rgba(9, 6, 4, 0.65)",
+    panelHighlight: "rgba(214, 168, 118, 0.14)",
+    beamDark: "#2d1d13",
+    beamMid: "#4d311f",
+    beamWarm: "#6c452b",
+    beamEdge: "rgba(232, 184, 128, 0.22)",
+    brassDeep: "#4e391b",
+    brassMid: "#8c6b32",
+    brassBright: "#caa45c",
+    brassHighlight: "rgba(245, 219, 158, 0.35)",
   };
+
+  // Continuous background animation timer (keeps gears smoothly turning across states)
+  let bgTime = 0;
+
+  // Subtle interlocking brass gears tucked into the recessed attic wall bays
+  const ATTIC_GEARS = [
+    // Left bay cluster
+    { x: 162, y: 248, r: 66, teeth: 18, spokes: 6, speed: 0.09, phase: 0.1, alpha: 0.22, hub: 14 },
+    { x: 244, y: 318, r: 42, teeth: 12, spokes: 5, speed: -0.135, phase: 0.35, alpha: 0.2, hub: 9 },
+    { x: 126, y: 368, r: 34, teeth: 10, spokes: 4, speed: -0.16, phase: 0.0, alpha: 0.16, hub: 7 },
+    // Right bay cluster
+    { x: 798, y: 256, r: 72, teeth: 20, spokes: 6, speed: -0.08, phase: 0.2, alpha: 0.22, hub: 15 },
+    { x: 708, y: 332, r: 46, teeth: 12, spokes: 5, speed: 0.133, phase: 0.42, alpha: 0.2, hub: 10 },
+    { x: 836, y: 388, r: 30, teeth: 10, spokes: 4, speed: 0.19, phase: 0.15, alpha: 0.16, hub: 7 },
+    // Upper gable clockwork (behind tie-beam)
+    { x: 480, y: 132, r: 86, teeth: 24, spokes: 8, speed: 0.055, phase: 0.0, alpha: 0.14, hub: 18 },
+    { x: 374, y: 150, r: 38, teeth: 12, spokes: 5, speed: -0.11, phase: 0.28, alpha: 0.13, hub: 8 },
+    { x: 586, y: 150, r: 38, teeth: 12, spokes: 5, speed: -0.11, phase: 0.12, alpha: 0.13, hub: 8 },
+    // Lower recessed corner accents
+    { x: 250, y: 515, r: 48, teeth: 14, spokes: 6, speed: 0.075, phase: 0.2, alpha: 0.12, hub: 10 },
+    { x: 710, y: 515, r: 48, teeth: 14, spokes: 6, speed: -0.075, phase: 0.05, alpha: 0.12, hub: 10 },
+  ];
+
+  // Offscreen static backdrop caches: recessed wall behind gears, timber beams in front
+  const wallCanvas = document.createElement("canvas");
+  wallCanvas.width = WIDTH;
+  wallCanvas.height = HEIGHT;
+  const wCtx = wallCanvas.getContext("2d");
+
+  const beamsCanvas = document.createElement("canvas");
+  beamsCanvas.width = WIDTH;
+  beamsCanvas.height = HEIGHT;
+  const bCtx = beamsCanvas.getContext("2d");
+
+  function drawWoodGrain(target, x, y, w, h, horizontal, lines, seedOffset) {
+    target.save();
+    target.beginPath();
+    target.rect(x, y, w, h);
+    target.clip();
+
+    for (let i = 0; i < lines; i++) {
+      const t = (i + 0.5) / lines;
+      const wobble = Math.sin((i + seedOffset) * 1.7) * 3.5;
+      target.strokeStyle =
+        i % 3 === 0 ? "rgba(18, 10, 5, 0.28)" : "rgba(218, 168, 114, 0.08)";
+      target.lineWidth = i % 4 === 0 ? 1.5 : 0.9;
+      target.beginPath();
+      if (horizontal) {
+        const py = y + t * h;
+        target.moveTo(x, py);
+        target.bezierCurveTo(
+          x + w * 0.33,
+          py + wobble,
+          x + w * 0.66,
+          py - wobble,
+          x + w,
+          py + wobble * 0.5
+        );
+      } else {
+        const px = x + t * w;
+        target.moveTo(px, y);
+        target.bezierCurveTo(
+          px + wobble,
+          y + h * 0.33,
+          px - wobble,
+          y + h * 0.66,
+          px + wobble * 0.5,
+          y + h
+        );
+      }
+      target.stroke();
+    }
+
+    target.restore();
+  }
+
+  function drawRecessedPanel(target, x, y, w, h, radius) {
+    target.save();
+
+    // Outer carved molding recess
+    target.fillStyle = PALETTE.panelDark;
+    target.beginPath();
+    target.roundRect(x, y, w, h, radius);
+    target.fill();
+
+    // Inner depth gradient
+    const innerGrad = target.createLinearGradient(x, y, x, y + h);
+    innerGrad.addColorStop(0, "rgba(10, 7, 5, 0.55)");
+    innerGrad.addColorStop(0.28, "rgba(42, 32, 24, 0.16)");
+    innerGrad.addColorStop(0.85, "rgba(32, 24, 18, 0.18)");
+    innerGrad.addColorStop(1, "rgba(12, 8, 6, 0.42)");
+    target.fillStyle = innerGrad;
+    target.beginPath();
+    target.roundRect(x, y, w, h, radius);
+    target.fill();
+
+    // Subtle vertical wood grain inside the recessed bay
+    drawWoodGrain(target, x + 6, y + 6, w - 12, h - 12, false, Math.max(5, Math.floor(w / 28)), x * 0.1);
+
+    // Inner dark shadow bevel (top & left)
+    target.strokeStyle = PALETTE.panelShadow;
+    target.lineWidth = 3;
+    target.beginPath();
+    target.roundRect(x + 1.5, y + 1.5, w - 3, h - 3, radius);
+    target.stroke();
+
+    // Outer warm bevel catchlight (bottom & right rim)
+    target.strokeStyle = PALETTE.panelHighlight;
+    target.lineWidth = 1.2;
+    target.beginPath();
+    target.roundRect(x + 0.5, y + 0.5, w - 1, h - 1, radius);
+    target.stroke();
+
+    // Inner carved pinstripe molding
+    const inset = 10;
+    if (w > inset * 3 && h > inset * 3) {
+      target.strokeStyle = "rgba(196, 152, 102, 0.12)";
+      target.lineWidth = 1;
+      target.beginPath();
+      target.roundRect(x + inset, y + inset, w - inset * 2, h - inset * 2, Math.max(2, radius - 3));
+      target.stroke();
+
+      // Tiny carved corner pegs/rosettes
+      const corners = [
+        [x + inset + 5, y + inset + 5],
+        [x + w - inset - 5, y + inset + 5],
+        [x + inset + 5, y + h - inset - 5],
+        [x + w - inset - 5, y + h - inset - 5],
+      ];
+      target.fillStyle = "rgba(202, 164, 92, 0.22)";
+      for (const [cx, cy] of corners) {
+        target.beginPath();
+        target.arc(cx, cy, 2, 0, Math.PI * 2);
+        target.fill();
+      }
+    }
+
+    target.restore();
+  }
+
+  function drawWoodBeamRect(target, x, y, w, h, horizontal) {
+    target.save();
+
+    // Cast shadow onto wall
+    target.fillStyle = "rgba(5, 3, 2, 0.45)";
+    if (horizontal) {
+      target.fillRect(x, y + h, w, 10);
+    } else {
+      target.fillRect(x + (x < WIDTH / 2 ? w : -10), y, 10, h);
+    }
+
+    const grad = horizontal
+      ? target.createLinearGradient(x, y, x, y + h)
+      : target.createLinearGradient(x, y, x + w, y);
+    grad.addColorStop(0, PALETTE.beamWarm);
+    grad.addColorStop(0.22, PALETTE.beamMid);
+    grad.addColorStop(0.82, PALETTE.beamDark);
+    grad.addColorStop(1, "#1e120b");
+
+    target.fillStyle = grad;
+    target.fillRect(x, y, w, h);
+
+    drawWoodGrain(target, x, y, w, h, horizontal, horizontal ? 8 : 7, x + y);
+
+    // Subtle carved edge highlight
+    target.strokeStyle = PALETTE.beamEdge;
+    target.lineWidth = 1;
+    target.beginPath();
+    if (horizontal) {
+      target.moveTo(x, y + 1);
+      target.lineTo(x + w, y + 1);
+    } else {
+      const edgeX = x < WIDTH / 2 ? x + w - 1 : x + 1;
+      target.moveTo(edgeX, y);
+      target.lineTo(edgeX, y + h);
+    }
+    target.stroke();
+
+    // Dark border line
+    target.strokeStyle = "rgba(10, 6, 4, 0.65)";
+    target.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+
+    target.restore();
+  }
+
+  function drawAngledRafter(target, x1, y1, x2, y2, thickness) {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const len = Math.hypot(dx, dy);
+    const angle = Math.atan2(dy, dx);
+
+    target.save();
+    target.translate(x1, y1);
+    target.rotate(angle);
+
+    // Drop shadow
+    target.fillStyle = "rgba(5, 3, 2, 0.42)";
+    target.fillRect(0, thickness / 2, len, 12);
+
+    const grad = target.createLinearGradient(0, -thickness / 2, 0, thickness / 2);
+    grad.addColorStop(0, PALETTE.beamWarm);
+    grad.addColorStop(0.28, PALETTE.beamMid);
+    grad.addColorStop(0.85, PALETTE.beamDark);
+    grad.addColorStop(1, "#1b100a");
+
+    target.fillStyle = grad;
+    target.fillRect(0, -thickness / 2, len, thickness);
+
+    drawWoodGrain(target, 0, -thickness / 2, len, thickness, true, 7, x1 * 0.2);
+
+    target.strokeStyle = PALETTE.beamEdge;
+    target.lineWidth = 1.2;
+    target.beginPath();
+    target.moveTo(0, -thickness / 2 + 1.5);
+    target.lineTo(len, -thickness / 2 + 1.5);
+    target.stroke();
+
+    target.strokeStyle = "rgba(10, 6, 4, 0.7)";
+    target.lineWidth = 1;
+    target.strokeRect(0, -thickness / 2, len, thickness);
+
+    target.restore();
+  }
+
+  function drawIronBracket(target, x, y, w, h) {
+    target.save();
+    target.fillStyle = "#1d2224";
+    target.strokeStyle = "rgba(202, 164, 92, 0.25)";
+    target.lineWidth = 1;
+    target.beginPath();
+    target.roundRect(x, y, w, h, 3);
+    target.fill();
+    target.stroke();
+
+    // Brass rivets
+    const rivets = [
+      [x + 6, y + 6],
+      [x + w - 6, y + 6],
+      [x + 6, y + h - 6],
+      [x + w - 6, y + h - 6],
+    ];
+    for (const [rx, ry] of rivets) {
+      target.fillStyle = PALETTE.brassBright;
+      target.beginPath();
+      target.arc(rx, ry, 2.2, 0, Math.PI * 2);
+      target.fill();
+    }
+    target.restore();
+  }
+
+  function buildBackdropCache() {
+    if (!wCtx || !bCtx) return;
+
+    // --- Layer 1: Warm dark attic wall & carved recessed panels (behind gears) ---
+    const wallGrad = wCtx.createRadialGradient(
+      WIDTH * 0.5,
+      HEIGHT * 0.24,
+      30,
+      WIDTH * 0.5,
+      HEIGHT * 0.48,
+      WIDTH * 0.68
+    );
+    wallGrad.addColorStop(0, PALETTE.wallWarm);
+    wallGrad.addColorStop(0.5, PALETTE.wallMid);
+    wallGrad.addColorStop(1, PALETTE.wallDeep);
+    wCtx.fillStyle = wallGrad;
+    wCtx.fillRect(0, 0, WIDTH, HEIGHT);
+
+    // Subtle vertical wainscoting boards behind panels
+    wCtx.strokeStyle = "rgba(12, 8, 5, 0.28)";
+    wCtx.lineWidth = 1;
+    for (let x = 32; x < WIDTH; x += 32) {
+      wCtx.beginPath();
+      wCtx.moveTo(x + 0.5, 0);
+      wCtx.lineTo(x + 0.5, HEIGHT);
+      wCtx.stroke();
+    }
+
+    // Upper gable bay
+    drawRecessedPanel(wCtx, 232, 34, 496, 134, 6);
+    // Main tall wall bays (left, center, right)
+    drawRecessedPanel(wCtx, 68, 198, 224, 240, 6);
+    drawRecessedPanel(wCtx, 314, 198, 332, 240, 6);
+    drawRecessedPanel(wCtx, 668, 198, 224, 240, 6);
+    // Lower wainscoting dado panels
+    drawRecessedPanel(wCtx, 68, 466, 224, 102, 5);
+    drawRecessedPanel(wCtx, 314, 466, 332, 102, 5);
+    drawRecessedPanel(wCtx, 668, 466, 224, 102, 5);
+
+    // --- Layer 2: Warm carved wood beams & iron brackets (in front of gears) ---
+    // Carved chair rail ledge separating upper bays from lower wainscoting
+    drawWoodBeamRect(bCtx, 42, 444, WIDTH - 84, 16, true);
+
+    // Vertical timber posts framing the room
+    drawWoodBeamRect(bCtx, 18, 0, 34, HEIGHT, false);
+    drawWoodBeamRect(bCtx, WIDTH - 52, 0, 34, HEIGHT, false);
+
+    // Horizontal attic tie-beam across the upper section
+    drawWoodBeamRect(bCtx, 0, 168, WIDTH, 26, true);
+
+    // Angled attic roof rafters
+    drawAngledRafter(bCtx, -20, 195, 290, -16, 40);
+    drawAngledRafter(bCtx, WIDTH + 20, 195, WIDTH - 290, -16, 40);
+
+    // Iron straps with brass rivets at key timber joints
+    drawIronBracket(bCtx, 22, 164, 26, 34);
+    drawIronBracket(bCtx, WIDTH - 48, 164, 26, 34);
+    drawIronBracket(bCtx, 292, 164, 22, 34);
+    drawIronBracket(bCtx, 646, 164, 22, 34);
+    drawIronBracket(bCtx, 22, 439, 26, 26);
+    drawIronBracket(bCtx, WIDTH - 48, 439, 26, 26);
+
+    // Soft warm vignette around the edges for depth
+    const vignette = bCtx.createRadialGradient(
+      WIDTH * 0.5,
+      HEIGHT * 0.48,
+      HEIGHT * 0.3,
+      WIDTH * 0.5,
+      HEIGHT * 0.5,
+      WIDTH * 0.62
+    );
+    vignette.addColorStop(0, "rgba(0, 0, 0, 0)");
+    vignette.addColorStop(1, "rgba(8, 6, 5, 0.52)");
+    bCtx.fillStyle = vignette;
+    bCtx.fillRect(0, 0, WIDTH, HEIGHT);
+  }
+
+  function drawBrassGear(gear, angle) {
+    const { x, y, r, teeth, spokes, alpha, hub } = gear;
+    const outerR = r + Math.max(5, r * 0.11);
+    const rootR = r - Math.max(2, r * 0.04);
+    const rimInnerR = r * 0.72;
+    const step = (Math.PI * 2) / teeth;
+
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    ctx.globalAlpha = alpha;
+
+    // Metallic brass radial fill
+    const brassGrad = ctx.createRadialGradient(-r * 0.2, -r * 0.2, hub * 0.4, 0, 0, outerR);
+    brassGrad.addColorStop(0, PALETTE.brassBright);
+    brassGrad.addColorStop(0.55, PALETTE.brassMid);
+    brassGrad.addColorStop(1, PALETTE.brassDeep);
+
+    // Outer toothed rim with hollow interior via evenodd fill rule
+    ctx.beginPath();
+    for (let i = 0; i < teeth; i++) {
+      const a0 = i * step;
+      const a1 = a0 + step * 0.18;
+      const a2 = a0 + step * 0.32;
+      const a3 = a0 + step * 0.62;
+      const a4 = a0 + step * 0.76;
+
+      if (i === 0) {
+        ctx.moveTo(Math.cos(a0) * rootR, Math.sin(a0) * rootR);
+      } else {
+        ctx.lineTo(Math.cos(a0) * rootR, Math.sin(a0) * rootR);
+      }
+      ctx.lineTo(Math.cos(a1) * rootR, Math.sin(a1) * rootR);
+      ctx.lineTo(Math.cos(a2) * outerR, Math.sin(a2) * outerR);
+      ctx.lineTo(Math.cos(a3) * outerR, Math.sin(a3) * outerR);
+      ctx.lineTo(Math.cos(a4) * rootR, Math.sin(a4) * rootR);
+    }
+    ctx.closePath();
+
+    // Inner rim cutout
+    ctx.moveTo(rimInnerR, 0);
+    ctx.arc(0, 0, rimInnerR, 0, Math.PI * 2, true);
+
+    ctx.fillStyle = brassGrad;
+    ctx.fill("evenodd");
+
+    ctx.strokeStyle = PALETTE.brassHighlight;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Spokes
+    const spokeWidth = Math.max(4, r * 0.11);
+    ctx.fillStyle = brassGrad;
+    for (let s = 0; s < spokes; s++) {
+      ctx.save();
+      ctx.rotate((s * Math.PI * 2) / spokes);
+      ctx.fillRect(hub * 0.6, -spokeWidth / 2, rimInnerR - hub * 0.5, spokeWidth);
+      ctx.restore();
+    }
+
+    // Center hub ring
+    ctx.beginPath();
+    ctx.arc(0, 0, hub, 0, Math.PI * 2);
+    ctx.fillStyle = PALETTE.brassMid;
+    ctx.fill();
+    ctx.strokeStyle = PALETTE.brassHighlight;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Hollow axle hole
+    ctx.beginPath();
+    ctx.arc(0, 0, Math.max(3, hub * 0.4), 0, Math.PI * 2);
+    ctx.fillStyle = PALETTE.panelDark;
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  buildBackdropCache();
 
   function createInitialState() {
     return {
@@ -173,6 +594,7 @@
   });
 
   function fixedUpdate(dt) {
+    bgTime += dt;
     game.stateElapsed += dt;
     game.pulse = 0.5 + 0.5 * Math.sin(game.stateElapsed * 2.4);
 
@@ -189,38 +611,36 @@
   }
 
   function drawBackground() {
-    const gradient = ctx.createRadialGradient(
-      WIDTH * 0.5,
-      HEIGHT * 0.45,
-      40,
-      WIDTH * 0.5,
-      HEIGHT * 0.5,
-      WIDTH * 0.65
-    );
-    gradient.addColorStop(0, PALETTE.stoneMid);
-    gradient.addColorStop(0.55, PALETTE.stoneDark);
-    gradient.addColorStop(1, PALETTE.stoneDeep);
+    // 1. Recessed carved wall panels & wainscoting (behind the gears)
+    ctx.drawImage(wallCanvas, 0, 0);
 
-    ctx.fillStyle = gradient;
+    // 2. Subtle rotating brass gears nestled inside the recessed bays
+    for (const gear of ATTIC_GEARS) {
+      drawBrassGear(gear, gear.phase + bgTime * gear.speed);
+    }
+
+    // 3. Warm wood beams, rafters, iron brackets, and depth vignette (in front of gears)
+    ctx.drawImage(beamsCanvas, 0, 0);
+
+    // 4. Soft warm overhead lantern glow wash
+    const lanternGlow = ctx.createRadialGradient(
+      WIDTH * 0.5,
+      82,
+      10,
+      WIDTH * 0.5,
+      180,
+      460
+    );
+    lanternGlow.addColorStop(0, "rgba(235, 185, 118, 0.11)");
+    lanternGlow.addColorStop(0.6, "rgba(202, 148, 86, 0.04)");
+    lanternGlow.addColorStop(1, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = lanternGlow;
     ctx.fillRect(0, 0, WIDTH, HEIGHT);
 
-    const gridSize = 48;
-    ctx.strokeStyle = PALETTE.stoneLine;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let x = gridSize; x < WIDTH; x += gridSize) {
-      ctx.moveTo(x + 0.5, 0);
-      ctx.lineTo(x + 0.5, HEIGHT);
-    }
-    for (let y = gridSize; y < HEIGHT; y += gridSize) {
-      ctx.moveTo(0, y + 0.5);
-      ctx.lineTo(WIDTH, y + 0.5);
-    }
-    ctx.stroke();
-
-    ctx.strokeStyle = "rgba(45, 179, 176, 0.25)";
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(16.5, 16.5, WIDTH - 33, HEIGHT - 33);
+    // 5. Crisp outer teal accent line framing the playfield
+    ctx.strokeStyle = "rgba(45, 179, 176, 0.22)";
+    ctx.lineWidth = 1.25;
+    ctx.strokeRect(12.5, 12.5, WIDTH - 25, HEIGHT - 25);
   }
 
   function drawHud() {
