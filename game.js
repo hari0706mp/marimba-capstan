@@ -561,21 +561,27 @@
       flash: 0,
       tension: 0.25,
       pawlBounce: 0,
+      tautTimer: 0,
+      tautStrength: 0,
+      twangPhase: 0,
     };
   }
 
   const BARGE_CONFIG = Object.freeze({
     length: 96,
     beam: 46,
-    mass: 1.8,
-    pullForce: 260,
+    mass: 2.8,
+    pullForce: 290,
+    forwardImpulse: 185, // strong alternating strike impulse in N·s-like units
     springCenter: 22,
-    waterDrag: 3.4,
+    waterDrag: 3.4, // lateral linear water drag
+    linearWaterDrag: 2.1, // forward viscous drag
+    quadWaterDrag: 0.014, // hydrodynamic drag ~ v * |v|
     maxSpeed: 135,
+    maxForwardSpeed: 160,
     maxOffset: 30,
     startY: CHANNEL_LAYOUT.y + CHANNEL_LAYOUT.h - 38,
     goalY: CHANNEL_LAYOUT.y + 38,
-    progressEase: 5.5,
     weakMultipliers: Object.freeze([0.42, 0.25, 0.14]),
   });
 
@@ -632,6 +638,7 @@
       rightCapstan: createCapstanNode(1, CAPSTAN_CONFIG.rightX, CAPSTAN_CONFIG.y),
       ripples: [],
       callouts: [],
+      wake: [],
     };
   }
 
@@ -760,21 +767,36 @@
     // Ratchet drum & chain tension impulse scaled by strike effectiveness
     node.clicks += 1;
     node.flash = isAlternating ? 1 : 0.45;
-    node.tension = Math.min(1, node.tension + 0.55 * effectiveness);
+    node.tension = Math.min(1, node.tension + (isAlternating ? 0.68 : 0.28 * effectiveness));
     node.pawlBounce = isAlternating ? 1 : 0.55;
+    node.tautTimer = isAlternating ? 0.52 : 0.18;
+    node.tautStrength = isAlternating ? 1.0 : 0.34;
+    node.twangPhase = 0;
     node.angularVelocity = Math.max(
       -CAPSTAN_CONFIG.maxSpeed,
       Math.min(
         CAPSTAN_CONFIG.maxSpeed,
         node.angularVelocity +
-          side * CAPSTAN_CONFIG.clickImpulse * (0.45 + 0.85 * effectiveness)
+          side * CAPSTAN_CONFIG.clickImpulse * (0.45 + 0.95 * effectiveness)
       )
     );
 
-    // Pull the heavy wooden barge forward along the channel
-    const baseStep = game.mode === MODES.HARD.id ? 0.055 : 0.075;
-    const pullDelta = baseStep * effectiveness;
-    game.barge.targetProgress = Math.min(1, game.barge.targetProgress + pullDelta);
+    // Real heavy-barge forward velocity impulse (mass resists sudden motion)
+    const modeScale = game.mode === MODES.HARD.id ? 0.78 : 1.0;
+    const impulse = BARGE_CONFIG.forwardImpulse * modeScale * effectiveness;
+    const barge = game.barge;
+    barge.velocity.y = Math.max(
+      -BARGE_CONFIG.maxForwardSpeed,
+      barge.velocity.y - impulse / BARGE_CONFIG.mass
+    );
+    // Subtle lateral tug toward the struck capstan side
+    barge.velocity.x += (side * impulse * 0.28) / BARGE_CONFIG.mass;
+
+    // Slight coupling tension on the opposite chain during a strong alternating pull
+    if (isAlternating) {
+      const otherNode = getCapstanNode(-side);
+      otherNode.tension = Math.min(0.85, otherNode.tension + 0.14);
+    }
 
     // Award score scaled by alternating vs repeated same-side strike
     const basePoints = isAlternating ? 10 : Math.max(1, Math.round(6 * effectiveness));
@@ -997,7 +1019,7 @@
     }
   });
 
-  function updateCapstanNode(node, activeHeld, dt) {
+  function updateCapstanNode(node, activeHeld, forwardPullDelta, dt) {
     const prevAngle = node.angle;
 
     if (activeHeld) {
@@ -1013,11 +1035,18 @@
       if (Math.abs(node.angularVelocity) < 0.01) {
         node.angularVelocity = 0;
       }
-      node.tension = Math.max(0.2, node.tension - dt * 0.9);
+      const tensionDecay = node.tautTimer > 0 ? 0.45 : 1.05;
+      node.tension = Math.max(0.18, node.tension - dt * tensionDecay);
     }
 
-    node.angle += node.angularVelocity * dt;
-    // Advance chain link animation proportional to drum rotation
+    // Synchronize drum rotation with both angular velocity AND actual barge chain travel
+    const syncAngle =
+      (forwardPullDelta / Math.max(1, CAPSTAN_CONFIG.drumRadius)) *
+      (0.35 + 0.65 * node.tension) *
+      node.side;
+    node.angle += node.angularVelocity * dt + syncAngle;
+
+    // Advance chain link animation in lockstep with drum rotation
     const deltaAngle = node.angle - prevAngle;
     node.chainOffset += deltaAngle * CAPSTAN_CONFIG.drumRadius * 0.95;
 
@@ -1027,6 +1056,15 @@
     const currTooth = Math.floor(node.angle / toothStep);
     if (prevTooth !== currTooth) {
       node.pawlBounce = 1;
+    }
+
+    // Decay taut chain feedback & animate high-frequency snap twang
+    if (node.tautTimer > 0) {
+      node.tautTimer = Math.max(0, node.tautTimer - dt);
+      node.twangPhase += dt * 42;
+      if (node.tautTimer === 0) {
+        node.tautStrength = 0;
+      }
     }
 
     node.pawlBounce = Math.max(0, node.pawlBounce - dt * 10);
@@ -1044,7 +1082,7 @@
     barge.ratchetRotation.left = leftNode.angle;
     barge.ratchetRotation.right = rightNode.angle;
 
-    // Heavy wooden barge horizontal sway from net chain tension
+    // Heavy wooden barge lateral sway from net chain tension + water drag
     const netTension = barge.chainTension.right - barge.chainTension.left;
     const offsetFromCenter = barge.position.x - CHANNEL_LAYOUT.cx;
     const accelX =
@@ -1058,7 +1096,6 @@
       -BARGE_CONFIG.maxSpeed,
       Math.min(BARGE_CONFIG.maxSpeed, barge.velocity.x)
     );
-
     barge.position.x += barge.velocity.x * dt;
 
     // Clamp cleanly inside the channel walls
@@ -1072,34 +1109,67 @@
       barge.velocity.x = Math.min(0, barge.velocity.x * -0.2);
     }
 
-    // Smooth heavy-inertia forward progression from startY -> goalY
-    const prevY = barge.position.y;
-    const prevProgress = barge.progress;
-    barge.progress +=
-      (barge.targetProgress - barge.progress) *
-      Math.min(1, dt * BARGE_CONFIG.progressEase);
+    // Heavy barge forward inertia with combined linear + quadratic water drag
+    const vy = barge.velocity.y;
+    const waterDragForce =
+      BARGE_CONFIG.linearWaterDrag * vy +
+      BARGE_CONFIG.quadWaterDrag * vy * Math.abs(vy);
+    const dragAccelY = -waterDragForce / BARGE_CONFIG.mass;
+
+    barge.velocity.y += dragAccelY * dt;
+    if (Math.abs(barge.velocity.y) < 0.35) {
+      barge.velocity.y = 0;
+    }
+
+    const prevBaseY = barge.position.y - barge.movement.bobOffset;
+    let nextBaseY = prevBaseY + barge.velocity.y * dt;
+
+    // Clamp strictly between start dock and upper goal gate
+    if (nextBaseY < BARGE_CONFIG.goalY) {
+      nextBaseY = BARGE_CONFIG.goalY;
+      barge.velocity.y = 0;
+    } else if (nextBaseY > BARGE_CONFIG.startY) {
+      nextBaseY = BARGE_CONFIG.startY;
+      barge.velocity.y = 0;
+    }
+
+    const forwardPullDelta = Math.max(0, prevBaseY - nextBaseY);
     const travelDist = BARGE_CONFIG.startY - BARGE_CONFIG.goalY;
-    const baseY = BARGE_CONFIG.startY - barge.progress * travelDist;
+    barge.progress = Math.max(
+      0,
+      Math.min(1, (BARGE_CONFIG.startY - nextBaseY) / travelDist)
+    );
+    barge.targetProgress = barge.progress;
 
     // Subtle vertical buoyant bobbing in the resonance channel
     barge.movement.bobPhase +=
-      dt * (1.8 + Math.abs(barge.velocity.x) * 0.02 + (barge.progress - prevProgress) * 18);
+      dt * (1.8 + Math.abs(barge.velocity.x) * 0.02 + Math.abs(barge.velocity.y) * 0.03);
     barge.movement.bobOffset = Math.sin(barge.movement.bobPhase) * 2.0;
-    barge.position.y = baseY + barge.movement.bobOffset;
-    barge.velocity.y = dt > 0 ? (barge.position.y - prevY) / dt : 0;
+    barge.position.y = nextBaseY + barge.movement.bobOffset;
+
+    // Spawn subtle water wake streaks behind the stern when pulling forward
+    if (barge.velocity.y < -14 && Math.random() < 0.35) {
+      game.wake.push({
+        x: barge.position.x + (Math.random() - 0.5) * 44,
+        y: barge.position.y + BARGE_CONFIG.beam / 2 + 2,
+        w: 10 + Math.random() * 14,
+        alpha: 0.32,
+      });
+    }
 
     // Derived movement state
     barge.movement.speed = Math.hypot(barge.velocity.x, barge.velocity.y);
-    barge.movement.isMoving =
-      Math.abs(barge.velocity.x) > 1.5 || Math.abs(barge.velocity.y) > 1.5;
+    barge.movement.isMoving = barge.movement.speed > 1.5;
     barge.movement.direction =
       Math.abs(barge.velocity.x) > 1.5 ? Math.sign(barge.velocity.x) : 0;
 
-    const targetTilt = (barge.velocity.x / BARGE_CONFIG.maxSpeed) * 0.08;
+    const targetTilt = (barge.velocity.x / BARGE_CONFIG.maxSpeed) * 0.085;
     barge.movement.tilt += (targetTilt - barge.movement.tilt) * Math.min(1, dt * 8);
 
     // Keep legacy channelOffset synced with the barge
     game.channelOffset = barge.position.x - CHANNEL_LAYOUT.cx;
+
+    return forwardPullDelta;
   }
 
   function fixedUpdate(dt) {
@@ -1115,9 +1185,9 @@
       game.elapsed += dt;
       game.timeLeft = Math.max(0, game.timeLeft - dt);
 
-      updateCapstanNode(game.leftCapstan, false, dt);
-      updateCapstanNode(game.rightCapstan, false, dt);
-      updateBarge(dt);
+      const forwardPullDelta = updateBarge(dt);
+      updateCapstanNode(game.leftCapstan, false, forwardPullDelta, dt);
+      updateCapstanNode(game.rightCapstan, false, forwardPullDelta, dt);
 
       for (let i = game.ripples.length - 1; i >= 0; i--) {
         const ripple = game.ripples[i];
@@ -1134,6 +1204,16 @@
         c.alpha -= 1.55 * dt;
         if (c.alpha <= 0) {
           game.callouts.splice(i, 1);
+        }
+      }
+
+      for (let i = game.wake.length - 1; i >= 0; i--) {
+        const w = game.wake[i];
+        w.y += 18 * dt;
+        w.w += 16 * dt;
+        w.alpha -= 0.75 * dt;
+        if (w.alpha <= 0) {
+          game.wake.splice(i, 1);
         }
       }
 
@@ -1557,9 +1637,18 @@
     ctx.restore();
   }
 
-  function drawAnchorPoint(x, y, tension) {
+  function drawAnchorPoint(x, y, tension, tautTimer = 0) {
     ctx.save();
     ctx.translate(x, y);
+
+    if (tautTimer > 0) {
+      const tautAlpha = Math.min(0.65, tautTimer * 1.4);
+      ctx.beginPath();
+      ctx.arc(0, 0, 14 + (1 - Math.min(1, tautTimer * 2)) * 6, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(92, 230, 224, ${tautAlpha})`;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
 
     // Iron mounting plate
     ctx.fillStyle = "#1c2123";
@@ -1582,20 +1671,24 @@
     ctx.arc(0, 0, 7, 0, Math.PI * 2);
     ctx.fillStyle = PALETTE.panelDark;
     ctx.fill();
-    ctx.strokeStyle = tension > 0.55 ? PALETTE.tealBright : PALETTE.brassBright;
+    ctx.strokeStyle = tension > 0.55 || tautTimer > 0 ? PALETTE.tealBright : PALETTE.brassBright;
     ctx.lineWidth = 2.4;
     ctx.stroke();
 
     ctx.restore();
   }
 
-  function drawAnchorChain(x1, y1, x2, y2, offset, tension) {
+  function drawAnchorChain(x1, y1, x2, y2, offset, tension, tautTimer = 0, tautStrength = 0, twangPhase = 0) {
     const dx = x2 - x1;
     const dy = y2 - y1;
     const dist = Math.hypot(dx, dy);
     if (dist < 4) return;
 
-    const sag = (1 - tension) * 14;
+    const tautNorm = Math.min(1, tautTimer * 2.2) * tautStrength;
+    const twangOffset =
+      tautNorm > 0 ? Math.sin(twangPhase) * 2.8 * tautNorm : 0;
+    // Snap straight when taut after a successful strike; sag naturally when slack
+    const sag = (1 - Math.max(tension, tautNorm)) * 16 + twangOffset;
     const spacing = CAPSTAN_CONFIG.chainLinkSpacing;
     const normalizedOffset = ((offset % spacing) + spacing) % spacing;
     const linkCount = Math.ceil(dist / spacing) + 1;
@@ -1609,6 +1702,19 @@
     ctx.moveTo(x1, y1 + 4);
     ctx.quadraticCurveTo((x1 + x2) / 2, (y1 + y2) / 2 + sag + 6, x2, y2 + 4);
     ctx.stroke();
+
+    // Glowing taut tension core line after a successful strike
+    if (tautNorm > 0.05) {
+      ctx.strokeStyle =
+        tautStrength > 0.6
+          ? `rgba(92, 230, 224, ${0.55 * tautNorm})`
+          : `rgba(232, 168, 92, ${0.35 * tautNorm})`;
+      ctx.lineWidth = tautStrength > 0.6 ? 5 : 3;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.quadraticCurveTo((x1 + x2) / 2, (y1 + y2) / 2 + sag, x2, y2);
+      ctx.stroke();
+    }
 
     // Alternating flat & edge-on oval metallic links animated along the chain curve
     for (let i = -1; i <= linkCount; i++) {
@@ -1636,7 +1742,12 @@
 
       if (isFlatLink) {
         ctx.fillStyle = PALETTE.panelDark;
-        ctx.strokeStyle = tension > 0.65 ? "#d8bd80" : PALETTE.brassMid;
+        ctx.strokeStyle =
+          tautNorm > 0.25 && tautStrength > 0.6
+            ? "#96fffb"
+            : tension > 0.65
+              ? "#d8bd80"
+              : PALETTE.brassMid;
         ctx.lineWidth = 2.4;
         ctx.beginPath();
         ctx.roundRect(-7, -4.5, 14, 9, 4.5);
@@ -1644,7 +1755,9 @@
 
         // Top metallic specular glint
         ctx.strokeStyle =
-          tension > 0.65 ? "rgba(92, 230, 224, 0.5)" : PALETTE.brassHighlight;
+          tautNorm > 0.25 || tension > 0.65
+            ? "rgba(92, 230, 224, 0.75)"
+            : PALETTE.brassHighlight;
         ctx.lineWidth = 0.9;
         ctx.beginPath();
         ctx.moveTo(-4, -3.5);
@@ -1652,7 +1765,10 @@
         ctx.stroke();
       } else {
         // Edge-on connecting link
-        ctx.fillStyle = PALETTE.brassBright;
+        ctx.fillStyle =
+          tautNorm > 0.25 && tautStrength > 0.6
+            ? PALETTE.tealBright
+            : PALETTE.brassBright;
         ctx.strokeStyle = PALETTE.brassDeep;
         ctx.lineWidth = 1;
         ctx.beginPath();
@@ -2171,7 +2287,10 @@
       leftAnchorX,
       chainY,
       leftNode.chainOffset,
-      barge.chainTension.left
+      barge.chainTension.left,
+      leftNode.tautTimer,
+      leftNode.tautStrength,
+      leftNode.twangPhase
     );
     drawAnchorChain(
       leftAnchorX,
@@ -2179,7 +2298,10 @@
       barge.position.x - bollardOffset,
       barge.position.y,
       leftNode.chainOffset,
-      barge.chainTension.left
+      barge.chainTension.left,
+      leftNode.tautTimer,
+      leftNode.tautStrength,
+      leftNode.twangPhase
     );
 
     drawAnchorChain(
@@ -2188,7 +2310,10 @@
       rightNode.x - CAPSTAN_CONFIG.drumRadius + 6,
       rightNode.y,
       rightNode.chainOffset,
-      barge.chainTension.right
+      barge.chainTension.right,
+      rightNode.tautTimer,
+      rightNode.tautStrength,
+      rightNode.twangPhase
     );
     drawAnchorChain(
       barge.position.x + bollardOffset,
@@ -2196,15 +2321,30 @@
       rightAnchorX,
       chainY,
       rightNode.chainOffset,
-      barge.chainTension.right
+      barge.chainTension.right,
+      rightNode.tautTimer,
+      rightNode.tautStrength,
+      rightNode.twangPhase
     );
+
+    // Subtle water wake streaks behind the barge stern
+    ctx.save();
+    for (const w of game.wake) {
+      ctx.strokeStyle = `rgba(92, 230, 224, ${Math.max(0, w.alpha)})`;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(w.x - w.w / 2, w.y);
+      ctx.lineTo(w.x + w.w / 2, w.y);
+      ctx.stroke();
+    }
+    ctx.restore();
 
     // 3. Detailed heavy wooden barge floating inside the channel
     drawWoodenBarge();
 
     // 4. Channel wall fairlead anchor points
-    drawAnchorPoint(leftAnchorX, chainY, barge.chainTension.left);
-    drawAnchorPoint(rightAnchorX, chainY, barge.chainTension.right);
+    drawAnchorPoint(leftAnchorX, chainY, barge.chainTension.left, leftNode.tautTimer);
+    drawAnchorPoint(rightAnchorX, chainY, barge.chainTension.right, rightNode.tautTimer);
 
     // 4. Interactive left and right capstan nodes
     const nextSide = game.lastStrikeSide === 0 ? 0 : -game.lastStrikeSide;
