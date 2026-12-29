@@ -456,6 +456,18 @@
 
   buildBackdropCache();
 
+  const CAPSTAN_CONFIG = Object.freeze({
+    x: WIDTH / 2,
+    y: 356,
+    radius: 74,
+    hitRadius: 108,
+    spokeCount: 6,
+    keyAccel: 7.5,
+    maxSpeed: 5.2,
+    damping: 4.5,
+    clickImpulse: 2.6,
+  });
+
   function createInitialState() {
     return {
       score: 0,
@@ -465,6 +477,18 @@
       timeLeft: 60,
       lastResult: "",
       pulse: 0,
+      capstan: {
+        x: CAPSTAN_CONFIG.x,
+        y: CAPSTAN_CONFIG.y,
+        angle: 0,
+        angularVelocity: 0,
+        clicks: 0,
+        lastDirection: 0, // -1 CCW (left), +1 CW (right)
+        hoverSide: 0, // -1 left half, +1 right half, 0 outside
+        flashLeft: 0,
+        flashRight: 0,
+        ripples: [],
+      },
     };
   }
 
@@ -480,9 +504,50 @@
 
   // Input state (cleared reliably on state transitions and resets)
   const keysDown = new Set();
+  const pointer = {
+    x: -1,
+    y: -1,
+    inside: false,
+    overCapstan: false,
+  };
+
+  function getCanvasCoords(event) {
+    const rect = canvas.getBoundingClientRect();
+    const styles = window.getComputedStyle(canvas);
+    const borderLeft = parseFloat(styles.borderLeftWidth) || 0;
+    const borderTop = parseFloat(styles.borderTopWidth) || 0;
+    const borderRight = parseFloat(styles.borderRightWidth) || 0;
+    const borderBottom = parseFloat(styles.borderBottomWidth) || 0;
+
+    const innerWidth = rect.width - borderLeft - borderRight;
+    const innerHeight = rect.height - borderTop - borderBottom;
+    if (innerWidth <= 0 || innerHeight <= 0) {
+      return { x: -1, y: -1, inside: false };
+    }
+
+    const x = ((event.clientX - rect.left - borderLeft) / innerWidth) * WIDTH;
+    const y = ((event.clientY - rect.top - borderTop) / innerHeight) * HEIGHT;
+    return {
+      x,
+      y,
+      inside: x >= 0 && x <= WIDTH && y >= 0 && y <= HEIGHT,
+    };
+  }
+
+  function getCapstanHit(x, y) {
+    const cap = game.capstan;
+    const dx = x - cap.x;
+    const dy = y - cap.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist > CAPSTAN_CONFIG.hitRadius) return 0;
+    return dx < 0 ? -1 : 1;
+  }
 
   function clearInput() {
     keysDown.clear();
+    pointer.overCapstan = false;
+    game.capstan.hoverSide = 0;
+    canvas.style.cursor = "default";
   }
 
   function resetTiming() {
@@ -518,6 +583,42 @@
     setState(STATES.PLAYING);
   }
 
+  function triggerCapstanClick(side, clickX, clickY) {
+    const cap = game.capstan;
+    cap.clicks += 1;
+    cap.lastDirection = side;
+    cap.angularVelocity = Math.max(
+      -CAPSTAN_CONFIG.maxSpeed,
+      Math.min(
+        CAPSTAN_CONFIG.maxSpeed,
+        cap.angularVelocity + side * CAPSTAN_CONFIG.clickImpulse
+      )
+    );
+    if (side < 0) {
+      cap.flashLeft = 1;
+    } else {
+      cap.flashRight = 1;
+    }
+
+    cap.ripples.push({
+      x: clickX,
+      y: clickY,
+      radius: 8,
+      alpha: 0.9,
+      side,
+    });
+
+    game.score = Math.min(game.targetScore, game.score + 5);
+  }
+
+  function isLeftHeld() {
+    return keysDown.has("KeyA") || keysDown.has("ArrowLeft");
+  }
+
+  function isRightHeld() {
+    return keysDown.has("KeyD") || keysDown.has("ArrowRight");
+  }
+
   // Keyboard controls (ignore auto-repeat to prevent accidental state skipping)
   window.addEventListener("keydown", (event) => {
     const code = event.code;
@@ -535,6 +636,12 @@
     if (event.repeat) return;
     keysDown.add(code);
 
+    // Instant R restart from ANY state
+    if (code === "KeyR") {
+      startNewGame();
+      return;
+    }
+
     if (currentState === STATES.MENU) {
       if (code === "Enter" || code === "Space") {
         startNewGame();
@@ -547,8 +654,6 @@
         setState(STATES.WIN);
       } else if (code === "KeyL") {
         setState(STATES.LOSE);
-      } else if (code === "KeyR") {
-        startNewGame();
       } else if (code === "Escape" || code === "KeyM") {
         resetGameState();
         setState(STATES.MENU);
@@ -557,7 +662,7 @@
     }
 
     if (currentState === STATES.WIN || currentState === STATES.LOSE) {
-      if (code === "Enter" || code === "Space" || code === "KeyR") {
+      if (code === "Enter" || code === "Space") {
         startNewGame();
       } else if (code === "Escape" || code === "KeyM") {
         resetGameState();
@@ -582,14 +687,58 @@
     }
   });
 
-  // Allow clicking the canvas to start or restart from non-playing states
-  canvas.addEventListener("click", () => {
+  // Accurate mouse tracking for capstan hover states
+  canvas.addEventListener("mousemove", (event) => {
+    const coords = getCanvasCoords(event);
+    pointer.x = coords.x;
+    pointer.y = coords.y;
+    pointer.inside = coords.inside;
+
+    if (currentState === STATES.PLAYING && coords.inside) {
+      const side = getCapstanHit(coords.x, coords.y);
+      game.capstan.hoverSide = side;
+      pointer.overCapstan = side !== 0;
+      canvas.style.cursor = side !== 0 ? "pointer" : "default";
+    } else {
+      game.capstan.hoverSide = 0;
+      pointer.overCapstan = false;
+      canvas.style.cursor =
+        currentState !== STATES.PLAYING && coords.inside ? "pointer" : "default";
+    }
+  });
+
+  canvas.addEventListener("mouseleave", () => {
+    pointer.inside = false;
+    pointer.overCapstan = false;
+    game.capstan.hoverSide = 0;
+    canvas.style.cursor = "default";
+  });
+
+  // Accurate mouse click handling for starting/restarting and clicking the capstan
+  canvas.addEventListener("mousedown", (event) => {
+    if (event.button !== 0) return;
+
+    const coords = getCanvasCoords(event);
+    if (!coords.inside) return;
+
+    pointer.x = coords.x;
+    pointer.y = coords.y;
+    pointer.inside = true;
+
     if (
       currentState === STATES.MENU ||
       currentState === STATES.WIN ||
       currentState === STATES.LOSE
     ) {
       startNewGame();
+      return;
+    }
+
+    if (currentState === STATES.PLAYING) {
+      const side = getCapstanHit(coords.x, coords.y);
+      if (side !== 0) {
+        triggerCapstanClick(side, coords.x, coords.y);
+      }
     }
   });
 
@@ -601,6 +750,38 @@
     if (currentState === STATES.PLAYING) {
       game.elapsed += dt;
       game.timeLeft = Math.max(0, game.timeLeft - dt);
+
+      const cap = game.capstan;
+      const moveDir = (isRightHeld() ? 1 : 0) - (isLeftHeld() ? 1 : 0);
+
+      if (moveDir !== 0) {
+        cap.lastDirection = moveDir;
+        cap.angularVelocity += moveDir * CAPSTAN_CONFIG.keyAccel * dt;
+        cap.angularVelocity = Math.max(
+          -CAPSTAN_CONFIG.maxSpeed,
+          Math.min(CAPSTAN_CONFIG.maxSpeed, cap.angularVelocity)
+        );
+      } else {
+        // Exponential damping when no directional key is held
+        const decay = Math.exp(-CAPSTAN_CONFIG.damping * dt);
+        cap.angularVelocity *= decay;
+        if (Math.abs(cap.angularVelocity) < 0.01) {
+          cap.angularVelocity = 0;
+        }
+      }
+
+      cap.angle += cap.angularVelocity * dt;
+      cap.flashLeft = Math.max(0, cap.flashLeft - dt * 4);
+      cap.flashRight = Math.max(0, cap.flashRight - dt * 4);
+
+      for (let i = cap.ripples.length - 1; i >= 0; i--) {
+        const ripple = cap.ripples[i];
+        ripple.radius += 110 * dt;
+        ripple.alpha -= 2.4 * dt;
+        if (ripple.alpha <= 0) {
+          cap.ripples.splice(i, 1);
+        }
+      }
 
       if (game.timeLeft <= 0) {
         setState(STATES.LOSE);
@@ -659,12 +840,28 @@
     ctx.fillText(`${currentFps} FPS (60 Hz step)`, WIDTH - 32, 28);
 
     if (currentState === STATES.PLAYING) {
+      const cap = game.capstan;
+      const angleDeg = Math.round(((cap.angle * 180) / Math.PI) % 360);
+      const normDeg = ((angleDeg % 360) + 360) % 360;
+
       ctx.textAlign = "left";
       ctx.fillStyle = PALETTE.textLight;
       ctx.fillText(`SCORE: ${game.score} / ${game.targetScore}`, 32, 50);
 
       ctx.textAlign = "right";
       ctx.fillText(`TIME: ${game.timeLeft.toFixed(1)}s`, WIDTH - 32, 50);
+
+      // Capstan angle & click diagnostics
+      ctx.textAlign = "left";
+      ctx.fillStyle = PALETTE.textMuted;
+      ctx.fillText(`ANGLE: ${normDeg}°   |   CLICKS: ${cap.clicks}`, 32, HEIGHT - 38);
+
+      // Mapped canvas pointer coordinates
+      ctx.textAlign = "right";
+      const ptrText = pointer.inside
+        ? `PTR: (${Math.round(pointer.x)}, ${Math.round(pointer.y)})`
+        : "PTR: (--, --)";
+      ctx.fillText(ptrText, WIDTH - 32, HEIGHT - 38);
     }
 
     ctx.restore();
@@ -721,16 +918,159 @@
     );
   }
 
+  function drawCapstan() {
+    const cap = game.capstan;
+    const { x, y } = cap;
+    const r = CAPSTAN_CONFIG.radius;
+    const hitR = CAPSTAN_CONFIG.hitRadius;
+
+    ctx.save();
+
+    // Subtle left/right interactive zone arcs when hovering or clicking
+    if (cap.hoverSide < 0 || cap.flashLeft > 0 || isLeftHeld()) {
+      ctx.beginPath();
+      ctx.arc(x, y, hitR, Math.PI * 0.5, Math.PI * 1.5);
+      ctx.strokeStyle = `rgba(92, 230, 224, ${Math.min(
+        0.75,
+        0.22 + cap.flashLeft * 0.45 + (isLeftHeld() ? 0.25 : 0)
+      )})`;
+      ctx.lineWidth = 3;
+      ctx.stroke();
+    }
+    if (cap.hoverSide > 0 || cap.flashRight > 0 || isRightHeld()) {
+      ctx.beginPath();
+      ctx.arc(x, y, hitR, -Math.PI * 0.5, Math.PI * 0.5);
+      ctx.strokeStyle = `rgba(92, 230, 224, ${Math.min(
+        0.75,
+        0.22 + cap.flashRight * 0.45 + (isRightHeld() ? 0.25 : 0)
+      )})`;
+      ctx.lineWidth = 3;
+      ctx.stroke();
+    }
+
+    // Outer dashed hit-ring guide
+    ctx.beginPath();
+    ctx.setLineDash([5, 6]);
+    ctx.arc(x, y, hitR, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(92, 230, 224, 0.2)";
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Rotating capstan assembly
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(cap.angle);
+
+    // Shadow under capstan drum
+    ctx.beginPath();
+    ctx.arc(0, 4, r + 6, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(6, 4, 3, 0.5)";
+    ctx.fill();
+
+    // Spokes with rounded handles extending out to hitRadius
+    for (let i = 0; i < CAPSTAN_CONFIG.spokeCount; i++) {
+      const a = (i * Math.PI * 2) / CAPSTAN_CONFIG.spokeCount;
+      ctx.save();
+      ctx.rotate(a);
+
+      // Spoke bar
+      const barGrad = ctx.createLinearGradient(0, -6, 0, 6);
+      barGrad.addColorStop(0, PALETTE.beamWarm);
+      barGrad.addColorStop(0.5, PALETTE.beamMid);
+      barGrad.addColorStop(1, PALETTE.beamDark);
+      ctx.fillStyle = barGrad;
+      ctx.fillRect(14, -5, hitR - 26, 10);
+      ctx.strokeStyle = "rgba(232, 184, 128, 0.25)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(14, -5, hitR - 26, 10);
+
+      // Brass/teal knob grip
+      ctx.beginPath();
+      ctx.arc(hitR - 10, 0, 9, 0, Math.PI * 2);
+      ctx.fillStyle = i % 2 === 0 ? PALETTE.tealMain : PALETTE.brassMid;
+      ctx.fill();
+      ctx.strokeStyle = i % 2 === 0 ? PALETTE.tealBright : PALETTE.brassBright;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      ctx.restore();
+    }
+
+    // Outer wooden drum rim
+    const drumGrad = ctx.createRadialGradient(-r * 0.25, -r * 0.25, 12, 0, 0, r);
+    drumGrad.addColorStop(0, "#5c3b24");
+    drumGrad.addColorStop(0.6, "#3a2416");
+    drumGrad.addColorStop(1, "#1e130c");
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fillStyle = drumGrad;
+    ctx.fill();
+    ctx.strokeStyle = PALETTE.brassMid;
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    // Inner teal inlay ring
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.68, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(92, 230, 224, 0.5)";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Directional index notch so rotation is unmistakably readable
+    ctx.fillStyle = PALETTE.tealBright;
+    ctx.beginPath();
+    ctx.moveTo(0, -r + 6);
+    ctx.lineTo(-7, -r + 20);
+    ctx.lineTo(7, -r + 20);
+    ctx.closePath();
+    ctx.fill();
+
+    // Brass center hub
+    const hubGrad = ctx.createRadialGradient(-6, -6, 2, 0, 0, 24);
+    hubGrad.addColorStop(0, PALETTE.brassBright);
+    hubGrad.addColorStop(0.7, PALETTE.brassMid);
+    hubGrad.addColorStop(1, PALETTE.brassDeep);
+    ctx.beginPath();
+    ctx.arc(0, 0, 24, 0, Math.PI * 2);
+    ctx.fillStyle = hubGrad;
+    ctx.fill();
+    ctx.strokeStyle = PALETTE.brassHighlight;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // Center axle pin
+    ctx.beginPath();
+    ctx.arc(0, 0, 7, 0, Math.PI * 2);
+    ctx.fillStyle = PALETTE.panelDark;
+    ctx.fill();
+
+    ctx.restore();
+
+    // Click coordinate ripples (drawn at exact mapped canvas coordinates)
+    for (const ripple of cap.ripples) {
+      ctx.beginPath();
+      ctx.arc(ripple.x, ripple.y, ripple.radius, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(92, 230, 224, ${Math.max(0, ripple.alpha)})`;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
   function renderPlaying() {
+    drawCapstan();
+
     ctx.save();
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
 
-    // Subtle animated heartbeat bar confirming the 60 Hz delta-time loop is active
+    // Subtle timer progress bar above the capstan
     const barW = 280;
     const barH = 6;
     const barX = (WIDTH - barW) / 2;
-    const barY = HEIGHT / 2 - 3;
+    const barY = 212;
     const progress = 1 - game.timeLeft / 60;
 
     ctx.fillStyle = "rgba(45, 179, 176, 0.16)";
@@ -738,23 +1078,21 @@
     ctx.fillStyle = PALETTE.tealMain;
     ctx.fillRect(barX, barY, barW * progress, barH);
 
-    // Pulsing center marker
-    ctx.beginPath();
-    ctx.arc(WIDTH / 2, HEIGHT / 2 - 58, 12 + game.pulse * 4, 0, Math.PI * 2);
-    ctx.strokeStyle = PALETTE.tealBright;
-    ctx.lineWidth = 2;
-    ctx.stroke();
+    // Side hints for CCW / CW
+    ctx.font = '600 13px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.fillStyle = isLeftHeld() ? PALETTE.tealBright : PALETTE.textMuted;
+    ctx.fillText("⟲ A / ←  (Click Left)", CAPSTAN_CONFIG.x - 196, CAPSTAN_CONFIG.y);
 
-    ctx.font = '600 20px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
-    ctx.fillStyle = PALETTE.textLight;
-    ctx.fillText("PLAYING", WIDTH / 2, HEIGHT / 2 - 26);
+    ctx.fillStyle = isRightHeld() ? PALETTE.tealBright : PALETTE.textMuted;
+    ctx.fillText("(Click Right)  D / → ⟳", CAPSTAN_CONFIG.x + 196, CAPSTAN_CONFIG.y);
 
+    // Bottom control legend
     ctx.font = '400 13px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
     ctx.fillStyle = PALETTE.textMuted;
     ctx.fillText(
-      "W: Win   |   L: Lose   |   R: Reset   |   ESC / M: Menu",
+      "A / D or ← / →: Turn   |   Click Capstan: Pulse (+5)   |   R: Instant Restart   |   W/L: Win/Lose   |   ESC/M: Menu",
       WIDTH / 2,
-      HEIGHT / 2 + 34
+      516
     );
 
     ctx.restore();
