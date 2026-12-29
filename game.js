@@ -573,13 +573,19 @@
     waterDrag: 3.4,
     maxSpeed: 135,
     maxOffset: 30,
+    startY: CHANNEL_LAYOUT.y + CHANNEL_LAYOUT.h - 38,
+    goalY: CHANNEL_LAYOUT.y + 38,
+    progressEase: 5.5,
+    weakMultipliers: Object.freeze([0.42, 0.25, 0.14]),
   });
 
   function createBargeState() {
     return {
+      progress: 0, // 0 at start dock -> 1 at upper goal gate
+      targetProgress: 0,
       position: {
         x: CHANNEL_LAYOUT.cx,
-        y: CHANNEL_LAYOUT.anchorY,
+        y: BARGE_CONFIG.startY,
       },
       velocity: {
         x: 0,
@@ -616,11 +622,16 @@
       maxTime: mode.timeLeft,
       lastResult: "",
       pulse: 0,
+      lastStrikeSide: 0, // -1 left, +1 right, 0 none yet
+      sameSideCount: 0,
+      strikeStreak: 0,
+      bestStreak: 0,
       channelOffset: 0, // synced with barge horizontal offset from center
       barge: createBargeState(),
       leftCapstan: createCapstanNode(-1, CAPSTAN_CONFIG.leftX, CAPSTAN_CONFIG.y),
       rightCapstan: createCapstanNode(1, CAPSTAN_CONFIG.rightX, CAPSTAN_CONFIG.y),
       ripples: [],
+      callouts: [],
     };
   }
 
@@ -722,30 +733,81 @@
     setState(STATES.PLAYING);
   }
 
-  function triggerCapstanClick(side, clickX, clickY) {
+  function performRatchetStrike(side, strikeX, strikeY) {
     const node = getCapstanNode(side);
+    const rx = typeof strikeX === "number" ? strikeX : node.x;
+    const ry = typeof strikeY === "number" ? strikeY : node.y;
+
+    const isAlternating = game.lastStrikeSide === 0 || game.lastStrikeSide !== side;
+    let effectiveness = 1.0;
+
+    if (isAlternating) {
+      game.sameSideCount = 0;
+      game.strikeStreak += 1;
+      game.bestStreak = Math.max(game.bestStreak, game.strikeStreak);
+    } else {
+      const idx = Math.min(
+        game.sameSideCount,
+        BARGE_CONFIG.weakMultipliers.length - 1
+      );
+      effectiveness = BARGE_CONFIG.weakMultipliers[idx];
+      game.sameSideCount += 1;
+      game.strikeStreak = 0;
+    }
+
+    game.lastStrikeSide = side;
+
+    // Ratchet drum & chain tension impulse scaled by strike effectiveness
     node.clicks += 1;
-    node.flash = 1;
-    node.tension = Math.min(1, node.tension + 0.45);
-    node.pawlBounce = 1;
-    // Left winds CCW (-), right winds CW (+)
+    node.flash = isAlternating ? 1 : 0.45;
+    node.tension = Math.min(1, node.tension + 0.55 * effectiveness);
+    node.pawlBounce = isAlternating ? 1 : 0.55;
     node.angularVelocity = Math.max(
       -CAPSTAN_CONFIG.maxSpeed,
       Math.min(
         CAPSTAN_CONFIG.maxSpeed,
-        node.angularVelocity + side * CAPSTAN_CONFIG.clickImpulse
+        node.angularVelocity +
+          side * CAPSTAN_CONFIG.clickImpulse * (0.45 + 0.85 * effectiveness)
       )
     );
 
+    // Pull the heavy wooden barge forward along the channel
+    const baseStep = game.mode === MODES.HARD.id ? 0.055 : 0.075;
+    const pullDelta = baseStep * effectiveness;
+    game.barge.targetProgress = Math.min(1, game.barge.targetProgress + pullDelta);
+
+    // Award score scaled by alternating vs repeated same-side strike
+    const basePoints = isAlternating ? 10 : Math.max(1, Math.round(6 * effectiveness));
+    game.score = Math.min(game.targetScore, game.score + basePoints);
+
+    // Visual ripple at exact mapped strike coordinates
     game.ripples.push({
-      x: clickX,
-      y: clickY,
+      x: rx,
+      y: ry,
       radius: 8,
-      alpha: 0.9,
+      alpha: isAlternating ? 0.95 : 0.55,
+      color: isAlternating ? "92, 230, 224" : "232, 168, 92",
       side,
     });
 
-    game.score = Math.min(game.targetScore, game.score + 5);
+    // Floating callout communicating strong alternating vs weaker repeat strike
+    const label = isAlternating
+      ? game.strikeStreak >= 2
+        ? `ALT ×${game.strikeStreak}`
+        : "PULL!"
+      : `WEAK ${Math.round(effectiveness * 100)}%`;
+    game.callouts.push({
+      x: node.x,
+      y: node.y - CAPSTAN_CONFIG.radius - 26,
+      vy: isAlternating ? -42 : -26,
+      text: label,
+      color: isAlternating ? PALETTE.tealBright : "#e8a85c",
+      alpha: 1,
+    });
+  }
+
+  function triggerCapstanClick(side, clickX, clickY) {
+    performRatchetStrike(side, clickX, clickY);
   }
 
   function isLeftHeld() {
@@ -794,7 +856,11 @@
     }
 
     if (currentState === STATES.PLAYING) {
-      if (code === "KeyW") {
+      if (code === "KeyA" || code === "ArrowLeft") {
+        performRatchetStrike(-1);
+      } else if (code === "KeyD" || code === "ArrowRight") {
+        performRatchetStrike(1);
+      } else if (code === "KeyW") {
         setState(STATES.WIN);
       } else if (code === "KeyL") {
         setState(STATES.LOSE);
@@ -978,7 +1044,7 @@
     barge.ratchetRotation.left = leftNode.angle;
     barge.ratchetRotation.right = rightNode.angle;
 
-    // Heavy wooden barge horizontal dynamics from net chain tension
+    // Heavy wooden barge horizontal sway from net chain tension
     const netTension = barge.chainTension.right - barge.chainTension.left;
     const offsetFromCenter = barge.position.x - CHANNEL_LAYOUT.cx;
     const accelX =
@@ -1006,16 +1072,26 @@
       barge.velocity.x = Math.min(0, barge.velocity.x * -0.2);
     }
 
-    // Subtle vertical buoyant bobbing in the resonance channel
-    barge.movement.bobPhase += dt * (1.8 + Math.abs(barge.velocity.x) * 0.02);
+    // Smooth heavy-inertia forward progression from startY -> goalY
     const prevY = barge.position.y;
-    barge.movement.bobOffset = Math.sin(barge.movement.bobPhase) * 2.2;
-    barge.position.y = CHANNEL_LAYOUT.anchorY + barge.movement.bobOffset;
+    const prevProgress = barge.progress;
+    barge.progress +=
+      (barge.targetProgress - barge.progress) *
+      Math.min(1, dt * BARGE_CONFIG.progressEase);
+    const travelDist = BARGE_CONFIG.startY - BARGE_CONFIG.goalY;
+    const baseY = BARGE_CONFIG.startY - barge.progress * travelDist;
+
+    // Subtle vertical buoyant bobbing in the resonance channel
+    barge.movement.bobPhase +=
+      dt * (1.8 + Math.abs(barge.velocity.x) * 0.02 + (barge.progress - prevProgress) * 18);
+    barge.movement.bobOffset = Math.sin(barge.movement.bobPhase) * 2.0;
+    barge.position.y = baseY + barge.movement.bobOffset;
     barge.velocity.y = dt > 0 ? (barge.position.y - prevY) / dt : 0;
 
     // Derived movement state
     barge.movement.speed = Math.hypot(barge.velocity.x, barge.velocity.y);
-    barge.movement.isMoving = Math.abs(barge.velocity.x) > 1.5;
+    barge.movement.isMoving =
+      Math.abs(barge.velocity.x) > 1.5 || Math.abs(barge.velocity.y) > 1.5;
     barge.movement.direction =
       Math.abs(barge.velocity.x) > 1.5 ? Math.sign(barge.velocity.x) : 0;
 
@@ -1039,8 +1115,8 @@
       game.elapsed += dt;
       game.timeLeft = Math.max(0, game.timeLeft - dt);
 
-      updateCapstanNode(game.leftCapstan, isLeftHeld(), dt);
-      updateCapstanNode(game.rightCapstan, isRightHeld(), dt);
+      updateCapstanNode(game.leftCapstan, false, dt);
+      updateCapstanNode(game.rightCapstan, false, dt);
       updateBarge(dt);
 
       for (let i = game.ripples.length - 1; i >= 0; i--) {
@@ -1052,9 +1128,19 @@
         }
       }
 
+      for (let i = game.callouts.length - 1; i >= 0; i--) {
+        const c = game.callouts[i];
+        c.y += c.vy * dt;
+        c.alpha -= 1.55 * dt;
+        if (c.alpha <= 0) {
+          game.callouts.splice(i, 1);
+        }
+      }
+
       if (game.timeLeft <= 0) {
         setState(STATES.LOSE);
-      } else if (game.score >= game.targetScore) {
+      } else if (game.barge.progress >= 0.992) {
+        game.score = Math.max(game.score, game.targetScore);
         setState(STATES.WIN);
       }
     }
@@ -1126,7 +1212,7 @@
       ctx.textAlign = "left";
       ctx.fillStyle = PALETTE.textMuted;
       ctx.fillText(
-        `L: ${leftDeg}° (${game.leftCapstan.clicks})  R: ${rightDeg}° (${game.rightCapstan.clicks})  |  BARGE X: ${Math.round(b.position.x)}  VEL: ${b.velocity.x.toFixed(1)}  T: ${Math.round(b.chainTension.left * 100)}%/${Math.round(b.chainTension.right * 100)}%`,
+        `PULL: ${Math.round(b.progress * 100)}%   STREAK: ×${game.strikeStreak}   |   L/R: ${game.leftCapstan.clicks}/${game.rightCapstan.clicks}   VEL: ${b.velocity.x.toFixed(1)}`,
         32,
         HEIGHT - 38
       );
@@ -1647,6 +1733,31 @@
     ctx.fillStyle = "rgba(215, 228, 228, 0.25)";
     ctx.fillRect(ch.x + 6, carriageY - 4, ch.w - 12, 2);
 
+    // Goal dock finish line at top of channel & start dock marker at bottom
+    ctx.save();
+    ctx.setLineDash([6, 5]);
+    ctx.strokeStyle = PALETTE.tealBright;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(ch.x + 8, BARGE_CONFIG.goalY);
+    ctx.lineTo(ch.x + ch.w - 8, BARGE_CONFIG.goalY);
+    ctx.stroke();
+
+    ctx.strokeStyle = "rgba(202, 164, 92, 0.35)";
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.moveTo(ch.x + 12, BARGE_CONFIG.startY);
+    ctx.lineTo(ch.x + ch.w - 12, BARGE_CONFIG.startY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.font = '700 9px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "bottom";
+    ctx.fillStyle = PALETTE.tealBright;
+    ctx.fillText("DOCK GATE", ch.cx, BARGE_CONFIG.goalY - 4);
+    ctx.restore();
+
     // Channel label etched on top header bar
     ctx.font = '700 10px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
     ctx.textAlign = "center";
@@ -2096,21 +2207,61 @@
     drawAnchorPoint(rightAnchorX, chainY, barge.chainTension.right);
 
     // 4. Interactive left and right capstan nodes
+    const nextSide = game.lastStrikeSide === 0 ? 0 : -game.lastStrikeSide;
     drawCapstanNode(leftNode, isLeftHeld(), "⟲ LEFT  (A / ←  or Click)");
     drawCapstanNode(rightNode, isRightHeld(), "(Click or  D / →)  RIGHT ⟳");
+
+    // Subtle pulsing NEXT guide ring showing which side gives a full alternating pull
+    if (nextSide !== 0) {
+      const targetNode = getCapstanNode(nextSide);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(
+        targetNode.x,
+        targetNode.y,
+        CAPSTAN_CONFIG.hitRadius + 12,
+        0,
+        Math.PI * 2
+      );
+      ctx.strokeStyle = `rgba(92, 230, 224, ${0.22 + game.pulse * 0.35})`;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.font = '700 11px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "bottom";
+      ctx.fillStyle = `rgba(92, 230, 224, ${0.65 + game.pulse * 0.35})`;
+      ctx.fillText("NEXT", targetNode.x, targetNode.y - CAPSTAN_CONFIG.radius - 16);
+      ctx.restore();
+    }
 
     // 5. Click coordinate ripples (exact mapped canvas coordinates)
     ctx.save();
     for (const ripple of game.ripples) {
       ctx.beginPath();
       ctx.arc(ripple.x, ripple.y, ripple.radius, 0, Math.PI * 2);
-      ctx.strokeStyle = `rgba(92, 230, 224, ${Math.max(0, ripple.alpha)})`;
+      const rgb = ripple.color || "92, 230, 224";
+      ctx.strokeStyle = `rgba(${rgb}, ${Math.max(0, ripple.alpha)})`;
       ctx.lineWidth = 2;
       ctx.stroke();
     }
     ctx.restore();
 
-    // 6. Timer progress bar above the channel & bottom legend
+    // 6. Floating strike feedback callouts (ALT! / WEAK%)
+    ctx.save();
+    ctx.font = '800 14px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (const c of game.callouts) {
+      ctx.globalAlpha = Math.max(0, c.alpha);
+      ctx.fillStyle = "rgba(8, 10, 12, 0.7)";
+      ctx.fillText(c.text, c.x + 1, c.y + 1);
+      ctx.fillStyle = c.color;
+      ctx.fillText(c.text, c.x, c.y);
+    }
+    ctx.restore();
+
+    // 7. Timer progress bar above the channel & bottom legend
     ctx.save();
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
@@ -2129,7 +2280,7 @@
     ctx.font = '400 13px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
     ctx.fillStyle = PALETTE.textMuted;
     ctx.fillText(
-      "A / D or ← / →: Turn Nodes   |   Click Left/Right Capstan: Pulse (+5)   |   R: Restart   |   ESC/M: Menu",
+      "Alternate A/D, ←/→, or Click Left/Right Capstans to Pull Forward (Repeats are Weaker)  |  R: Restart  |  ESC/M: Menu",
       WIDTH / 2,
       516
     );
