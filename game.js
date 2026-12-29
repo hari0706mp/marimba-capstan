@@ -564,6 +564,46 @@
     };
   }
 
+  const BARGE_CONFIG = Object.freeze({
+    length: 96,
+    beam: 46,
+    mass: 1.8,
+    pullForce: 260,
+    springCenter: 22,
+    waterDrag: 3.4,
+    maxSpeed: 135,
+    maxOffset: 30,
+  });
+
+  function createBargeState() {
+    return {
+      position: {
+        x: CHANNEL_LAYOUT.cx,
+        y: CHANNEL_LAYOUT.anchorY,
+      },
+      velocity: {
+        x: 0,
+        y: 0,
+      },
+      chainTension: {
+        left: 0.25,
+        right: 0.25,
+      },
+      ratchetRotation: {
+        left: -0.2,
+        right: 0.2,
+      },
+      movement: {
+        direction: 0, // -1 left, 0 idle, +1 right
+        speed: 0,
+        tilt: 0,
+        bobPhase: 0,
+        bobOffset: 0,
+        isMoving: false,
+      },
+    };
+  }
+
   function createInitialState() {
     const mode = getActiveMode();
     return {
@@ -576,7 +616,8 @@
       maxTime: mode.timeLeft,
       lastResult: "",
       pulse: 0,
-      channelOffset: 0, // horizontal offset of the tension carriage inside the channel
+      channelOffset: 0, // synced with barge horizontal offset from center
+      barge: createBargeState(),
       leftCapstan: createCapstanNode(-1, CAPSTAN_CONFIG.leftX, CAPSTAN_CONFIG.y),
       rightCapstan: createCapstanNode(1, CAPSTAN_CONFIG.rightX, CAPSTAN_CONFIG.y),
       ripples: [],
@@ -926,6 +967,65 @@
     node.flash = Math.max(0, node.flash - dt * 3.8);
   }
 
+  function updateBarge(dt) {
+    const barge = game.barge;
+    const leftNode = game.leftCapstan;
+    const rightNode = game.rightCapstan;
+
+    // Sync chain tension & ratchet rotation directly from both capstan nodes
+    barge.chainTension.left = leftNode.tension;
+    barge.chainTension.right = rightNode.tension;
+    barge.ratchetRotation.left = leftNode.angle;
+    barge.ratchetRotation.right = rightNode.angle;
+
+    // Heavy wooden barge horizontal dynamics from net chain tension
+    const netTension = barge.chainTension.right - barge.chainTension.left;
+    const offsetFromCenter = barge.position.x - CHANNEL_LAYOUT.cx;
+    const accelX =
+      (netTension * BARGE_CONFIG.pullForce -
+        offsetFromCenter * BARGE_CONFIG.springCenter) /
+      BARGE_CONFIG.mass;
+
+    barge.velocity.x += accelX * dt;
+    barge.velocity.x *= Math.exp(-BARGE_CONFIG.waterDrag * dt);
+    barge.velocity.x = Math.max(
+      -BARGE_CONFIG.maxSpeed,
+      Math.min(BARGE_CONFIG.maxSpeed, barge.velocity.x)
+    );
+
+    barge.position.x += barge.velocity.x * dt;
+
+    // Clamp cleanly inside the channel walls
+    const minX = CHANNEL_LAYOUT.cx - BARGE_CONFIG.maxOffset;
+    const maxX = CHANNEL_LAYOUT.cx + BARGE_CONFIG.maxOffset;
+    if (barge.position.x < minX) {
+      barge.position.x = minX;
+      barge.velocity.x = Math.max(0, barge.velocity.x * -0.2);
+    } else if (barge.position.x > maxX) {
+      barge.position.x = maxX;
+      barge.velocity.x = Math.min(0, barge.velocity.x * -0.2);
+    }
+
+    // Subtle vertical buoyant bobbing in the resonance channel
+    barge.movement.bobPhase += dt * (1.8 + Math.abs(barge.velocity.x) * 0.02);
+    const prevY = barge.position.y;
+    barge.movement.bobOffset = Math.sin(barge.movement.bobPhase) * 2.2;
+    barge.position.y = CHANNEL_LAYOUT.anchorY + barge.movement.bobOffset;
+    barge.velocity.y = dt > 0 ? (barge.position.y - prevY) / dt : 0;
+
+    // Derived movement state
+    barge.movement.speed = Math.hypot(barge.velocity.x, barge.velocity.y);
+    barge.movement.isMoving = Math.abs(barge.velocity.x) > 1.5;
+    barge.movement.direction =
+      Math.abs(barge.velocity.x) > 1.5 ? Math.sign(barge.velocity.x) : 0;
+
+    const targetTilt = (barge.velocity.x / BARGE_CONFIG.maxSpeed) * 0.08;
+    barge.movement.tilt += (targetTilt - barge.movement.tilt) * Math.min(1, dt * 8);
+
+    // Keep legacy channelOffset synced with the barge
+    game.channelOffset = barge.position.x - CHANNEL_LAYOUT.cx;
+  }
+
   function fixedUpdate(dt) {
     bgTime += dt;
     game.stateElapsed += dt;
@@ -941,12 +1041,7 @@
 
       updateCapstanNode(game.leftCapstan, isLeftHeld(), dt);
       updateCapstanNode(game.rightCapstan, isRightHeld(), dt);
-
-      // Shift the central channel anchor block toward whichever side has higher tension
-      const targetShift =
-        (game.rightCapstan.tension - game.leftCapstan.tension) *
-        CHANNEL_LAYOUT.maxShift;
-      game.channelOffset += (targetShift - game.channelOffset) * Math.min(1, dt * 6);
+      updateBarge(dt);
 
       for (let i = game.ripples.length - 1; i >= 0; i--) {
         const ripple = game.ripples[i];
@@ -1026,11 +1121,12 @@
       ctx.textAlign = "right";
       ctx.fillText(`TIME: ${game.timeLeft.toFixed(1)}s`, WIDTH - 32, 50);
 
-      // Left / right capstan diagnostics
+      // Left / right capstan & barge state diagnostics
+      const b = game.barge;
       ctx.textAlign = "left";
       ctx.fillStyle = PALETTE.textMuted;
       ctx.fillText(
-        `L: ${leftDeg}° (${game.leftCapstan.clicks})   |   R: ${rightDeg}° (${game.rightCapstan.clicks})   |   TOTAL: ${totalClicks}`,
+        `L: ${leftDeg}° (${game.leftCapstan.clicks})  R: ${rightDeg}° (${game.rightCapstan.clicks})  |  BARGE X: ${Math.round(b.position.x)}  VEL: ${b.velocity.x.toFixed(1)}  T: ${Math.round(b.chainTension.left * 100)}%/${Math.round(b.chainTension.right * 100)}%`,
         32,
         HEIGHT - 38
       );
@@ -1558,37 +1654,173 @@
     ctx.fillStyle = PALETTE.brassBright;
     ctx.fillText("RESONANCE CHANNEL", ch.cx, ch.y - 12);
 
-    // Sliding central anchor carriage
+    ctx.restore();
+  }
+
+  function drawWoodenBarge() {
+    const barge = game.barge;
+    const { x, y } = barge.position;
+    const halfL = BARGE_CONFIG.length / 2;
+    const halfB = BARGE_CONFIG.beam / 2;
+
     ctx.save();
-    ctx.translate(carriageX, carriageY);
+    ctx.translate(x, y);
+    ctx.rotate(barge.movement.tilt);
 
-    ctx.fillStyle = "rgba(4, 3, 2, 0.55)";
+    // 1. Deep hull shadow inside the channel trough
+    ctx.fillStyle = "rgba(4, 3, 2, 0.62)";
     ctx.beginPath();
-    ctx.roundRect(-carriageW / 2 + 2, -carriageH / 2 + 4, carriageW, carriageH, 6);
+    ctx.moveTo(-halfL + 10, -halfB + 6);
+    ctx.lineTo(halfL - 10, -halfB + 6);
+    ctx.quadraticCurveTo(halfL + 8, 6, halfL - 10, halfB + 8);
+    ctx.lineTo(-halfL + 10, halfB + 8);
+    ctx.quadraticCurveTo(-halfL - 8, 6, -halfL + 10, -halfB + 6);
+    ctx.closePath();
     ctx.fill();
 
-    const carGrad = ctx.createLinearGradient(0, -carriageH / 2, 0, carriageH / 2);
-    carGrad.addColorStop(0, "#314245");
-    carGrad.addColorStop(0.5, "#1f2a2d");
-    carGrad.addColorStop(1, "#141b1d");
-    ctx.fillStyle = carGrad;
-    ctx.strokeStyle = PALETTE.tealBright;
-    ctx.lineWidth = 1.6;
+    // 2. Heavy curved outer timber hull
+    const hullGrad = ctx.createLinearGradient(0, -halfB, 0, halfB);
+    hullGrad.addColorStop(0, "#754c2e");
+    hullGrad.addColorStop(0.25, "#593720");
+    hullGrad.addColorStop(0.75, "#3a2314");
+    hullGrad.addColorStop(1, "#22130b");
+
+    ctx.fillStyle = hullGrad;
+    ctx.strokeStyle = "#1a0f08";
+    ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.roundRect(-carriageW / 2, -carriageH / 2, carriageW, carriageH, 6);
+    ctx.moveTo(-halfL + 12, -halfB);
+    ctx.lineTo(halfL - 12, -halfB);
+    ctx.quadraticCurveTo(halfL + 4, 0, halfL - 12, halfB);
+    ctx.lineTo(-halfL + 12, halfB);
+    ctx.quadraticCurveTo(-halfL - 4, 0, -halfL + 12, -halfB);
+    ctx.closePath();
     ctx.fill();
     ctx.stroke();
 
-    // Center teal indicator crystal
+    // 3. Recessed planked deck surface
+    const deckL = halfL - 13;
+    const deckB = halfB - 6;
+    ctx.save();
     ctx.beginPath();
-    ctx.arc(0, 0, 7, 0, Math.PI * 2);
-    ctx.fillStyle = PALETTE.tealMain;
+    ctx.moveTo(-deckL + 8, -deckB);
+    ctx.lineTo(deckL - 8, -deckB);
+    ctx.quadraticCurveTo(deckL + 5, 0, deckL - 8, deckB);
+    ctx.lineTo(-deckL + 8, deckB);
+    ctx.quadraticCurveTo(-deckL - 5, 0, -deckL + 8, -deckB);
+    ctx.closePath();
+    ctx.fillStyle = "#482d1b";
     ctx.fill();
-    ctx.strokeStyle = PALETTE.tealBright;
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
+    ctx.clip();
+
+    // Lengthwise deck plank seams & iron nails
+    const plankRows = 5;
+    for (let i = 1; i < plankRows; i++) {
+      const py = -deckB + (i / plankRows) * deckB * 2;
+      ctx.strokeStyle = "rgba(18, 10, 5, 0.55)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(-deckL - 6, py);
+      ctx.lineTo(deckL + 6, py);
+      ctx.stroke();
+
+      // Subtle warm plank rim highlight
+      ctx.strokeStyle = "rgba(218, 168, 114, 0.14)";
+      ctx.beginPath();
+      ctx.moveTo(-deckL - 6, py + 1.2);
+      ctx.lineTo(deckL + 6, py + 1.2);
+      ctx.stroke();
+    }
+
+    // Iron nails at deck plank ends
+    ctx.fillStyle = "rgba(20, 18, 16, 0.7)";
+    for (let i = 0; i < plankRows; i++) {
+      const py = -deckB + ((i + 0.5) / plankRows) * deckB * 2;
+      ctx.fillRect(-deckL + 6, py - 1, 2, 2);
+      ctx.fillRect(deckL - 8, py - 1, 2, 2);
+    }
+
+    // Crosswise heavy timber thwart ribs
+    const ribs = [-22, 0, 22];
+    for (const rx of ribs) {
+      ctx.fillStyle = "#331e11";
+      ctx.fillRect(rx - 2, -deckB, 4, deckB * 2);
+      ctx.fillStyle = "rgba(218, 168, 114, 0.16)";
+      ctx.fillRect(rx - 2, -deckB, 1, deckB * 2);
+    }
 
     ctx.restore();
+
+    // Gunwale inner brass molding rim
+    ctx.strokeStyle = "rgba(202, 164, 92, 0.55)";
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(-deckL + 8, -deckB);
+    ctx.lineTo(deckL - 8, -deckB);
+    ctx.quadraticCurveTo(deckL + 5, 0, deckL - 8, deckB);
+    ctx.lineTo(-deckL + 8, deckB);
+    ctx.quadraticCurveTo(-deckL - 5, 0, -deckL + 8, -deckB);
+    ctx.closePath();
+    ctx.stroke();
+
+    // 4. Center cargo cradle with stacked marimba resonator bars & iron strap
+    ctx.fillStyle = "#22140b";
+    ctx.strokeStyle = "rgba(202, 164, 92, 0.45)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(-20, -13, 40, 26, 3);
+    ctx.fill();
+    ctx.stroke();
+
+    // Tuned teal/brass marimba bars carried aboard the barge
+    const barColors = [PALETTE.brassMid, PALETTE.tealMain, PALETTE.brassBright, PALETTE.tealBright];
+    for (let i = 0; i < 4; i++) {
+      const by = -9 + i * 5.6;
+      const bw = 32 - i * 2.5;
+      ctx.fillStyle = barColors[i];
+      ctx.fillRect(-bw / 2, by, bw, 3.6);
+    }
+
+    // Iron cargo tie-down strap with brass rivets
+    ctx.fillStyle = "#202628";
+    ctx.fillRect(-2, -14, 4, 28);
+    ctx.fillStyle = PALETTE.brassBright;
+    ctx.beginPath();
+    ctx.arc(0, -11, 1.5, 0, Math.PI * 2);
+    ctx.arc(0, 11, 1.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 5. Left & right bow/stern brass mooring bollards (where anchor chains tie in)
+    const bollardX = halfL - 10;
+    for (const dir of [-1, 1]) {
+      const bx = dir * bollardX;
+      const sideTension = dir < 0 ? barge.chainTension.left : barge.chainTension.right;
+
+      // Brass bumper band
+      ctx.fillStyle = sideTension > 0.6 ? PALETTE.tealBright : PALETTE.brassBright;
+      ctx.beginPath();
+      ctx.arc(bx, 0, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = PALETTE.brassDeep;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      // Bollard center cap
+      ctx.fillStyle = "#231a12";
+      ctx.beginPath();
+      ctx.arc(bx, 0, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 6. Soft teal deck lantern indicator centered on the cargo strap
+    const glowGrad = ctx.createRadialGradient(0, 0, 1, 0, 0, 16);
+    glowGrad.addColorStop(0, "rgba(92, 230, 224, 0.45)");
+    glowGrad.addColorStop(1, "rgba(92, 230, 224, 0)");
+    ctx.fillStyle = glowGrad;
+    ctx.beginPath();
+    ctx.arc(0, 0, 16, 0, Math.PI * 2);
+    ctx.fill();
+
     ctx.restore();
   }
 
@@ -1811,12 +2043,13 @@
     const ch = CHANNEL_LAYOUT;
     const leftNode = game.leftCapstan;
     const rightNode = game.rightCapstan;
-    const carriageX = ch.cx + game.channelOffset;
+    const barge = game.barge;
+    const bollardOffset = BARGE_CONFIG.length / 2 - 10;
 
-    // 1. Central recessed channel & sliding tension carriage
+    // 1. Central recessed channel trough
     drawChannel();
 
-    // 2. Animated anchor chains from each capstan drum tangent -> channel wall anchor -> carriage anchor
+    // 2. Animated anchor chains from each capstan drum tangent -> channel wall anchor -> barge bollard
     const leftAnchorX = ch.x;
     const rightAnchorX = ch.x + ch.w;
     const chainY = ch.anchorY;
@@ -1827,15 +2060,15 @@
       leftAnchorX,
       chainY,
       leftNode.chainOffset,
-      leftNode.tension
+      barge.chainTension.left
     );
     drawAnchorChain(
       leftAnchorX,
       chainY,
-      carriageX - 27,
-      chainY,
+      barge.position.x - bollardOffset,
+      barge.position.y,
       leftNode.chainOffset,
-      leftNode.tension
+      barge.chainTension.left
     );
 
     drawAnchorChain(
@@ -1844,20 +2077,23 @@
       rightNode.x - CAPSTAN_CONFIG.drumRadius + 6,
       rightNode.y,
       rightNode.chainOffset,
-      rightNode.tension
+      barge.chainTension.right
     );
     drawAnchorChain(
-      carriageX + 27,
-      chainY,
+      barge.position.x + bollardOffset,
+      barge.position.y,
       rightAnchorX,
       chainY,
       rightNode.chainOffset,
-      rightNode.tension
+      barge.chainTension.right
     );
 
-    // 3. Channel wall fairlead anchor points & carriage anchor eyes
-    drawAnchorPoint(leftAnchorX, chainY, leftNode.tension);
-    drawAnchorPoint(rightAnchorX, chainY, rightNode.tension);
+    // 3. Detailed heavy wooden barge floating inside the channel
+    drawWoodenBarge();
+
+    // 4. Channel wall fairlead anchor points
+    drawAnchorPoint(leftAnchorX, chainY, barge.chainTension.left);
+    drawAnchorPoint(rightAnchorX, chainY, barge.chainTension.right);
 
     // 4. Interactive left and right capstan nodes
     drawCapstanNode(leftNode, isLeftHeld(), "⟲ LEFT  (A / ←  or Click)");
