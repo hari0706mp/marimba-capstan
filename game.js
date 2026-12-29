@@ -616,6 +616,37 @@
     };
   }
 
+  const CURRENT_CONFIG = Object.freeze({
+    ARCADE: Object.freeze({
+      floodDuration: 6.5,
+      ebbDuration: 5.5,
+      floodStrength: 58,
+      ebbStrength: 54,
+    }),
+    HARD: Object.freeze({
+      floodDuration: 5.0,
+      ebbDuration: 6.5,
+      floodStrength: 62,
+      ebbStrength: 86,
+    }),
+    rampRate: 2.8,
+  });
+
+  function createCurrentState(modeId) {
+    const cfg = CURRENT_CONFIG[modeId] || CURRENT_CONFIG.ARCADE;
+    return {
+      phase: "FLOOD", // "FLOOD" assists forward (-Y), "EBB" pushes backward (+Y)
+      direction: -1, // -1 up/forward, +1 down/backward
+      duration: cfg.floodDuration,
+      timeLeft: cfg.floodDuration,
+      targetStrength: cfg.floodStrength,
+      force: -cfg.floodStrength * 0.4,
+      flowOffset: 0,
+      reverseFlash: 0,
+      cycles: 0,
+    };
+  }
+
   function createInitialState() {
     const mode = getActiveMode();
     return {
@@ -633,6 +664,7 @@
       strikeStreak: 0,
       bestStreak: 0,
       channelOffset: 0, // synced with barge horizontal offset from center
+      current: createCurrentState(mode.id),
       barge: createBargeState(),
       leftCapstan: createCapstanNode(-1, CAPSTAN_CONFIG.leftX, CAPSTAN_CONFIG.y),
       rightCapstan: createCapstanNode(1, CAPSTAN_CONFIG.rightX, CAPSTAN_CONFIG.y),
@@ -1071,6 +1103,40 @@
     node.flash = Math.max(0, node.flash - dt * 3.8);
   }
 
+  function updateCurrent(dt) {
+    const cur = game.current;
+    const cfg = CURRENT_CONFIG[game.mode] || CURRENT_CONFIG.ARCADE;
+
+    cur.timeLeft -= dt;
+    if (cur.timeLeft <= 0) {
+      const nextIsFlood = cur.phase !== "FLOOD";
+      cur.phase = nextIsFlood ? "FLOOD" : "EBB";
+      cur.direction = nextIsFlood ? -1 : 1;
+      cur.duration = nextIsFlood ? cfg.floodDuration : cfg.ebbDuration;
+      cur.timeLeft = cur.duration;
+      cur.targetStrength = nextIsFlood ? cfg.floodStrength : cfg.ebbStrength;
+      cur.reverseFlash = 1;
+      cur.cycles += 1;
+
+      game.callouts.push({
+        x: CHANNEL_LAYOUT.cx,
+        y: CHANNEL_LAYOUT.y + 18,
+        vy: nextIsFlood ? -28 : 22,
+        text: nextIsFlood ? "▲ FLOOD ASSIST" : "▼ EBB PUSHBACK",
+        color: nextIsFlood ? PALETTE.tealBright : "#e8a85c",
+        alpha: 1,
+      });
+    }
+
+    // Smoothly ramp water force so current reversals feel weighty, never jerky
+    const desiredForce = cur.direction * cur.targetStrength;
+    cur.force += (desiredForce - cur.force) * Math.min(1, dt * CURRENT_CONFIG.rampRate);
+
+    // Advance animated water current streamlines in the flow direction
+    cur.flowOffset += cur.force * 1.15 * dt;
+    cur.reverseFlash = Math.max(0, cur.reverseFlash - dt * 2.2);
+  }
+
   function updateBarge(dt) {
     const barge = game.barge;
     const leftNode = game.leftCapstan;
@@ -1109,15 +1175,20 @@
       barge.velocity.x = Math.min(0, barge.velocity.x * -0.2);
     }
 
-    // Heavy barge forward inertia with combined linear + quadratic water drag
+    // Heavy barge forward inertia with timed ebb/flood current + linear & quadratic water drag
     const vy = barge.velocity.y;
+    const currentAccelY = game.current.force / BARGE_CONFIG.mass;
     const waterDragForce =
       BARGE_CONFIG.linearWaterDrag * vy +
       BARGE_CONFIG.quadWaterDrag * vy * Math.abs(vy);
     const dragAccelY = -waterDragForce / BARGE_CONFIG.mass;
 
-    barge.velocity.y += dragAccelY * dt;
-    if (Math.abs(barge.velocity.y) < 0.35) {
+    barge.velocity.y += (currentAccelY + dragAccelY) * dt;
+    barge.velocity.y = Math.max(
+      -BARGE_CONFIG.maxForwardSpeed,
+      Math.min(BARGE_CONFIG.maxForwardSpeed * 0.75, barge.velocity.y)
+    );
+    if (Math.abs(barge.velocity.y) < 0.25 && Math.abs(game.current.force) < 1) {
       barge.velocity.y = 0;
     }
 
@@ -1185,6 +1256,7 @@
       game.elapsed += dt;
       game.timeLeft = Math.max(0, game.timeLeft - dt);
 
+      updateCurrent(dt);
       const forwardPullDelta = updateBarge(dt);
       updateCapstanNode(game.leftCapstan, false, forwardPullDelta, dt);
       updateCapstanNode(game.rightCapstan, false, forwardPullDelta, dt);
@@ -1808,14 +1880,40 @@
     ctx.stroke();
 
     // Recessed inner channel trough
+    const cur = game.current;
+    const isFlood = cur.phase === "FLOOD";
     const troughGrad = ctx.createLinearGradient(ch.x, ch.y, ch.x + ch.w, ch.y);
     troughGrad.addColorStop(0, "#0b1012");
-    troughGrad.addColorStop(0.5, "#152024");
+    troughGrad.addColorStop(0.5, isFlood ? "#12262a" : "#221a14");
     troughGrad.addColorStop(1, "#0b1012");
     ctx.fillStyle = troughGrad;
     ctx.beginPath();
     ctx.roundRect(ch.x, ch.y + 6, ch.w, ch.h - 12, 5);
     ctx.fill();
+
+    // Animated ebb/flood directional current chevrons scrolling inside the trough
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(ch.x + 6, ch.y + 8, ch.w - 12, ch.h - 16, 4);
+    ctx.clip();
+
+    const stepY = 34;
+    const scroll = ((cur.flowOffset % stepY) + stepY) % stepY;
+    const chevAlpha = 0.16 + cur.reverseFlash * 0.25;
+    ctx.strokeStyle = isFlood
+      ? `rgba(92, 230, 224, ${chevAlpha})`
+      : `rgba(232, 168, 92, ${chevAlpha})`;
+    ctx.lineWidth = 2;
+
+    for (let y = ch.y - stepY + scroll; y < ch.y + ch.h + stepY; y += stepY) {
+      const tipY = isFlood ? y - 8 : y + 8;
+      ctx.beginPath();
+      ctx.moveTo(ch.x + 28, y);
+      ctx.lineTo(ch.cx, tipY);
+      ctx.lineTo(ch.x + ch.w - 28, y);
+      ctx.stroke();
+    }
+    ctx.restore();
 
     // Subtle inlaid marimba-style horizontal soundbar ribs inside the channel
     const ribCount = 7;
@@ -1880,6 +1978,36 @@
     ctx.textBaseline = "middle";
     ctx.fillStyle = PALETTE.brassBright;
     ctx.fillText("RESONANCE CHANNEL", ch.cx, ch.y - 12);
+
+    // Compact timed Ebb / Flood current badge & countdown bar below channel
+    const curRatio = Math.max(0, Math.min(1, cur.timeLeft / Math.max(0.1, cur.duration)));
+    const curColor = isFlood ? PALETTE.tealBright : "#e8a85c";
+    const curY = ch.y + ch.h + 18;
+    const meterW = 148;
+    const meterX = ch.cx - meterW / 2;
+
+    ctx.fillStyle = "rgba(12, 16, 18, 0.78)";
+    ctx.strokeStyle = isFlood ? "rgba(92, 230, 224, 0.4)" : "rgba(232, 168, 92, 0.45)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(meterX - 8, curY - 12, meterW + 16, 26, 6);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.font = '700 10px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.fillStyle = curColor;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(
+      `${isFlood ? "▲ FLOOD" : "▼ EBB"}  ${cur.timeLeft.toFixed(1)}s`,
+      ch.cx,
+      curY - 3
+    );
+
+    ctx.fillStyle = "rgba(255, 255, 255, 0.1)";
+    ctx.fillRect(meterX, curY + 6, meterW, 3);
+    ctx.fillStyle = curColor;
+    ctx.fillRect(meterX, curY + 6, meterW * curRatio, 3);
 
     ctx.restore();
   }
