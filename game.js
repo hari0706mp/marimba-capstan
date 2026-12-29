@@ -1855,12 +1855,26 @@
     ctx.restore();
   }
 
+  // Deterministic translucent directional water streaks flowing inside the channel
+  const WATER_STREAKS = Array.from({ length: 16 }, (_, i) => ({
+    laneX: 16 + ((i * 37) % (CHANNEL_LAYOUT.w - 32)),
+    offsetY: (i * 53) % CHANNEL_LAYOUT.h,
+    len: 20 + (i % 4) * 12,
+    speed: 0.72 + (i % 5) * 0.18,
+    width: i % 3 === 0 ? 2.2 : 1.3,
+    alpha: 0.18 + (i % 4) * 0.08,
+  }));
+
   function drawChannel() {
     const ch = CHANNEL_LAYOUT;
-    const carriageX = ch.cx + game.channelOffset;
+    const cur = game.current;
+    const isFlood = cur.phase === "FLOOD";
+    const nextPhase = isFlood ? "EBB" : "FLOOD";
+    const isWarning = cur.timeLeft <= 2.0;
+    const warningPulse = isWarning ? 0.5 + 0.5 * Math.sin(bgTime * 14) : 0;
+    const nextColorRgb = isFlood ? "232, 168, 92" : "92, 230, 224";
+    const activeColorRgb = isFlood ? "92, 230, 224" : "232, 168, 92";
     const carriageY = ch.anchorY;
-    const carriageW = 54;
-    const carriageH = 44;
 
     ctx.save();
 
@@ -1870,18 +1884,18 @@
     ctx.roundRect(ch.x - 10, ch.y - 4, ch.w + 20, ch.h + 12, 8);
     ctx.fill();
 
-    // Outer stone/wood channel frame
+    // Outer stone/wood channel frame (pulses with upcoming phase color during reversal warning)
     ctx.fillStyle = "#1d1a18";
-    ctx.strokeStyle = "rgba(202, 164, 92, 0.35)";
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = isWarning
+      ? `rgba(${nextColorRgb}, ${0.42 + warningPulse * 0.5})`
+      : "rgba(202, 164, 92, 0.35)";
+    ctx.lineWidth = isWarning ? 2.8 : 2;
     ctx.beginPath();
     ctx.roundRect(ch.x - 8, ch.y, ch.w + 16, ch.h, 8);
     ctx.fill();
     ctx.stroke();
 
     // Recessed inner channel trough
-    const cur = game.current;
-    const isFlood = cur.phase === "FLOOD";
     const troughGrad = ctx.createLinearGradient(ch.x, ch.y, ch.x + ch.w, ch.y);
     troughGrad.addColorStop(0, "#0b1012");
     troughGrad.addColorStop(0.5, isFlood ? "#12262a" : "#221a14");
@@ -1891,27 +1905,78 @@
     ctx.roundRect(ch.x, ch.y + 6, ch.w, ch.h - 12, 5);
     ctx.fill();
 
-    // Animated ebb/flood directional current chevrons scrolling inside the trough
+    // Clipped animated directional water streaks, chevrons, & reversal warning strobes
     ctx.save();
     ctx.beginPath();
     ctx.roundRect(ch.x + 6, ch.y + 8, ch.w - 12, ch.h - 16, 4);
     ctx.clip();
 
-    const stepY = 34;
+    // Subtle directional chevrons
+    const stepY = 38;
     const scroll = ((cur.flowOffset % stepY) + stepY) % stepY;
-    const chevAlpha = 0.16 + cur.reverseFlash * 0.25;
-    ctx.strokeStyle = isFlood
-      ? `rgba(92, 230, 224, ${chevAlpha})`
-      : `rgba(232, 168, 92, ${chevAlpha})`;
-    ctx.lineWidth = 2;
+    const chevAlpha = 0.14 + cur.reverseFlash * 0.22;
+    ctx.strokeStyle = `rgba(${activeColorRgb}, ${chevAlpha})`;
+    ctx.lineWidth = 1.8;
 
     for (let y = ch.y - stepY + scroll; y < ch.y + ch.h + stepY; y += stepY) {
-      const tipY = isFlood ? y - 8 : y + 8;
+      const tipY = isFlood ? y - 7 : y + 7;
       ctx.beginPath();
-      ctx.moveTo(ch.x + 28, y);
+      ctx.moveTo(ch.x + 30, y);
       ctx.lineTo(ch.cx, tipY);
-      ctx.lineTo(ch.x + ch.w - 28, y);
+      ctx.lineTo(ch.x + ch.w - 30, y);
       ctx.stroke();
+    }
+
+    // Animated directional water streaks flowing with the active current
+    const streakSpan = ch.h + 40;
+    for (const s of WATER_STREAKS) {
+      const sy =
+        ch.y -
+        20 +
+        (((s.offsetY + cur.flowOffset * s.speed) % streakSpan) + streakSpan) %
+          streakSpan;
+      const sx = ch.x + s.laneX;
+      const tailY = isFlood ? sy + s.len : sy - s.len;
+
+      const sGrad = ctx.createLinearGradient(sx, sy, sx, tailY);
+      const peakAlpha = Math.min(0.65, s.alpha + cur.reverseFlash * 0.2);
+      sGrad.addColorStop(0, `rgba(${activeColorRgb}, ${peakAlpha})`);
+      sGrad.addColorStop(1, `rgba(${activeColorRgb}, 0)`);
+
+      ctx.strokeStyle = sGrad;
+      ctx.lineWidth = s.width;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(sx, tailY);
+      ctx.stroke();
+
+      // Tiny leading crest dot on each water streak
+      ctx.fillStyle = `rgba(${activeColorRgb}, ${peakAlpha * 0.85})`;
+      ctx.beginPath();
+      ctx.arc(sx, sy, s.width * 0.7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Pre-reversal edge warning strobes inside channel walls
+    if (isWarning) {
+      const edgeAlpha = 0.08 + warningPulse * 0.22;
+      const leftEdge = ctx.createLinearGradient(ch.x, 0, ch.x + 28, 0);
+      leftEdge.addColorStop(0, `rgba(${nextColorRgb}, ${edgeAlpha})`);
+      leftEdge.addColorStop(1, `rgba(${nextColorRgb}, 0)`);
+      ctx.fillStyle = leftEdge;
+      ctx.fillRect(ch.x, ch.y, 28, ch.h);
+
+      const rightEdge = ctx.createLinearGradient(ch.x + ch.w, 0, ch.x + ch.w - 28, 0);
+      rightEdge.addColorStop(0, `rgba(${nextColorRgb}, ${edgeAlpha})`);
+      rightEdge.addColorStop(1, `rgba(${nextColorRgb}, 0)`);
+      ctx.fillStyle = rightEdge;
+      ctx.fillRect(ch.x + ch.w - 28, ch.y, 28, ch.h);
+    }
+
+    // Crisp full-trough shimmer flash right when the tide reverses
+    if (cur.reverseFlash > 0.02) {
+      ctx.fillStyle = `rgba(${activeColorRgb}, ${cur.reverseFlash * 0.22})`;
+      ctx.fillRect(ch.x, ch.y, ch.w, ch.h);
     }
     ctx.restore();
 
@@ -1979,35 +2044,87 @@
     ctx.fillStyle = PALETTE.brassBright;
     ctx.fillText("RESONANCE CHANNEL", ch.cx, ch.y - 12);
 
-    // Compact timed Ebb / Flood current badge & countdown bar below channel
+    // Tide direction gauge, bi-directional force needle, & reversal countdown below channel
     const curRatio = Math.max(0, Math.min(1, cur.timeLeft / Math.max(0.1, cur.duration)));
     const curColor = isFlood ? PALETTE.tealBright : "#e8a85c";
-    const curY = ch.y + ch.h + 18;
-    const meterW = 148;
-    const meterX = ch.cx - meterW / 2;
+    const warnColor = isFlood ? "#e8a85c" : PALETTE.tealBright;
+    const panelW = 248;
+    const panelH = 42;
+    const panelX = ch.cx - panelW / 2;
+    const panelY = ch.y + ch.h + 10;
 
-    ctx.fillStyle = "rgba(12, 16, 18, 0.78)";
-    ctx.strokeStyle = isFlood ? "rgba(92, 230, 224, 0.4)" : "rgba(232, 168, 92, 0.45)";
-    ctx.lineWidth = 1;
+    ctx.fillStyle = "rgba(12, 16, 18, 0.88)";
+    ctx.strokeStyle = isWarning
+      ? `rgba(${nextColorRgb}, ${0.55 + warningPulse * 0.45})`
+      : isFlood
+        ? "rgba(92, 230, 224, 0.4)"
+        : "rgba(232, 168, 92, 0.45)";
+    ctx.lineWidth = isWarning ? 1.8 : 1.1;
     ctx.beginPath();
-    ctx.roundRect(meterX - 8, curY - 12, meterW + 16, 26, 6);
+    ctx.roundRect(panelX, panelY, panelW, panelH, 7);
     ctx.fill();
     ctx.stroke();
 
+    // Top row: active tide & reversal countdown / warning banner
     ctx.font = '700 10px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
-    ctx.fillStyle = curColor;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(
-      `${isFlood ? "▲ FLOOD" : "▼ EBB"}  ${cur.timeLeft.toFixed(1)}s`,
-      ch.cx,
-      curY - 3
-    );
+    ctx.fillStyle = isWarning
+      ? warningPulse > 0.45
+        ? warnColor
+        : PALETTE.textLight
+      : curColor;
+    const headerText = isWarning
+      ? `⚠ REVERSING → ${nextPhase}  ${cur.timeLeft.toFixed(1)}s`
+      : `${isFlood ? "▲ FLOOD ASSIST" : "▼ EBB PUSHBACK"}  •  REV IN ${cur.timeLeft.toFixed(1)}s`;
+    ctx.fillText(headerText, ch.cx, panelY + 11);
 
+    // Middle row: bi-directional tide direction gauge (EBB left <-> FLOOD right)
+    const gaugeW = 140;
+    const gaugeH = 6;
+    const gaugeX = ch.cx - gaugeW / 2;
+    const gaugeY = panelY + 22;
+    const maxRefForce = Math.max(86, cur.targetStrength);
+    const forceNorm = Math.max(-1, Math.min(1, -cur.force / maxRefForce)); // +1 FLOOD (right), -1 EBB (left)
+
+    ctx.font = '700 8px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.textAlign = "right";
+    ctx.fillStyle = !isFlood ? "#e8a85c" : PALETTE.textMuted;
+    ctx.fillText("EBB ▼", gaugeX - 7, gaugeY + 3);
+
+    ctx.textAlign = "left";
+    ctx.fillStyle = isFlood ? PALETTE.tealBright : PALETTE.textMuted;
+    ctx.fillText("▲ FLOOD", gaugeX + gaugeW + 7, gaugeY + 3);
+
+    // Gauge track
     ctx.fillStyle = "rgba(255, 255, 255, 0.1)";
-    ctx.fillRect(meterX, curY + 6, meterW, 3);
-    ctx.fillStyle = curColor;
-    ctx.fillRect(meterX, curY + 6, meterW * curRatio, 3);
+    ctx.beginPath();
+    ctx.roundRect(gaugeX, gaugeY, gaugeW, gaugeH, 3);
+    ctx.fill();
+
+    // Active directional fill from center
+    const barHalf = gaugeW / 2;
+    const fillW = Math.abs(forceNorm) * barHalf;
+    const fillX = forceNorm >= 0 ? ch.cx : ch.cx - fillW;
+    ctx.fillStyle = forceNorm >= 0 ? PALETTE.tealBright : "#e8a85c";
+    ctx.beginPath();
+    ctx.roundRect(fillX, gaugeY, Math.max(2, fillW), gaugeH, 3);
+    ctx.fill();
+
+    // Center tick mark
+    ctx.fillStyle = "rgba(215, 228, 228, 0.65)";
+    ctx.fillRect(ch.cx - 0.75, gaugeY - 2, 1.5, gaugeH + 4);
+
+    // Bottom edge: depleting reversal countdown bar
+    ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
+    ctx.fillRect(panelX + 10, panelY + panelH - 7, panelW - 20, 3);
+    ctx.fillStyle = isWarning ? warnColor : curColor;
+    ctx.fillRect(
+      panelX + 10,
+      panelY + panelH - 7,
+      (panelW - 20) * curRatio,
+      3
+    );
 
     ctx.restore();
   }
