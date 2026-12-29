@@ -654,7 +654,24 @@
       tautTimer: 0,
       tautStrength: 0,
       twangPhase: 0,
+      damped: false,
+      stallTimer: 0,
     };
+  }
+
+  // Exact 2D sprite collision helpers
+  function circleSpritesOverlap(ax, ay, ar, bx, by, br) {
+    const dx = ax - bx;
+    const dy = ay - by;
+    const rSum = ar + br;
+    return dx * dx + dy * dy <= rSum * rSum;
+  }
+
+  function aabbSpritesOverlap(ax, ay, aHalfW, aHalfH, bx, by, bHalfW, bHalfH) {
+    return (
+      Math.abs(ax - bx) <= aHalfW + bHalfW &&
+      Math.abs(ay - by) <= aHalfH + bHalfH
+    );
   }
 
   const BARGE_CONFIG = Object.freeze({
@@ -973,45 +990,63 @@
 
     game.lastStrikeSide = side;
 
-    // Moving acoustic dampener sweeping over the struck capstan node
+    // Moving acoustic dampener sprite collision over the struck capstan node
     let hitDampener = false;
-    if (game.acousticDampeners && node.damped) {
+    if (game.acousticDampeners && (node.damped || node.stallTimer > 0)) {
       hitDampener = true;
-      effectiveness *= 0.5;
+      effectiveness = Math.min(effectiveness, 0.16);
       game.strikeStreak = 0;
+      node.stallTimer = 0.65;
     }
 
     const strongStrike = isAlternating && !isOffBeat && !hitDampener;
 
     // Ratchet drum & chain tension impulse scaled by strike effectiveness
     node.clicks += 1;
-    node.flash = strongStrike ? 1 : 0.45;
-    node.tension = Math.min(1, node.tension + (strongStrike ? 0.68 : 0.26 * effectiveness));
-    node.pawlBounce = strongStrike ? 1 : 0.55;
-    node.tautTimer = strongStrike ? 0.52 : 0.18;
-    node.tautStrength = strongStrike ? 1.0 : 0.34;
-    node.twangPhase = 0;
-    node.angularVelocity = Math.max(
-      -CAPSTAN_CONFIG.maxSpeed,
-      Math.min(
-        CAPSTAN_CONFIG.maxSpeed,
-        node.angularVelocity +
-          side * CAPSTAN_CONFIG.clickImpulse * (0.45 + 0.95 * effectiveness)
-      )
-    );
+    node.flash = strongStrike ? 1 : 0.35;
+    if (hitDampener) {
+      // Muffled strike stalls chain pulling and collapses chain tension to slack
+      node.tension = 0.12;
+      node.pawlBounce = 0.25;
+      node.tautTimer = 0;
+      node.tautStrength = 0;
+      node.angularVelocity *= 0.2;
+    } else {
+      node.tension = Math.min(
+        1,
+        node.tension + (strongStrike ? 0.68 : 0.26 * effectiveness)
+      );
+      node.pawlBounce = strongStrike ? 1 : 0.55;
+      node.tautTimer = strongStrike ? 0.52 : 0.18;
+      node.tautStrength = strongStrike ? 1.0 : 0.34;
+      node.twangPhase = 0;
+      node.angularVelocity = Math.max(
+        -CAPSTAN_CONFIG.maxSpeed,
+        Math.min(
+          CAPSTAN_CONFIG.maxSpeed,
+          node.angularVelocity +
+            side * CAPSTAN_CONFIG.clickImpulse * (0.45 + 0.95 * effectiveness)
+        )
+      );
+    }
 
     // Real heavy-barge forward velocity impulse (mass resists sudden motion)
     const modeScale = game.mode === MODES.HARD.id ? 0.78 : 1.0;
     const levelScale = getActiveLevel().impulseScale;
-    const impulse =
-      BARGE_CONFIG.forwardImpulse * modeScale * levelScale * effectiveness;
     const barge = game.barge;
-    barge.velocity.y = Math.max(
-      -BARGE_CONFIG.maxForwardSpeed,
-      barge.velocity.y - impulse / BARGE_CONFIG.mass
-    );
-    // Subtle lateral tug toward the struck capstan side
-    barge.velocity.x += (side * impulse * 0.28) / BARGE_CONFIG.mass;
+    if (hitDampener) {
+      // Stall chain pulling & allow opposing current to push the barge backward
+      barge.velocity.y = Math.max(barge.velocity.y * 0.25, 16);
+    } else {
+      const impulse =
+        BARGE_CONFIG.forwardImpulse * modeScale * levelScale * effectiveness;
+      barge.velocity.y = Math.max(
+        -BARGE_CONFIG.maxForwardSpeed,
+        barge.velocity.y - impulse / BARGE_CONFIG.mass
+      );
+      // Subtle lateral tug toward the struck capstan side
+      barge.velocity.x += (side * impulse * 0.28) / BARGE_CONFIG.mass;
+    }
 
     // Slight coupling tension on the opposite chain during a strong alternating pull
     if (strongStrike) {
@@ -1033,9 +1068,9 @@
       side,
     });
 
-    // Floating callout communicating strong on-beat vs dampened vs off-beat vs weak repeat
+    // Floating callout communicating strong on-beat vs muffled stall vs off-beat vs weak repeat
     const label = hitDampener
-      ? "DAMPENED!"
+      ? "MUFFLED! STALL"
       : !isAlternating
         ? `WEAK ${Math.round(effectiveness * 100)}%`
         : isOffBeat
@@ -1290,11 +1325,20 @@
       node.tension = Math.max(0.18, node.tension - dt * tensionDecay);
     }
 
+    if (node.stallTimer > 0) {
+      node.stallTimer = Math.max(0, node.stallTimer - dt);
+      node.angularVelocity *= Math.exp(-10 * dt);
+      node.tension = Math.max(0.1, node.tension - dt * 1.4);
+    }
+
     // Synchronize drum rotation with both angular velocity AND actual barge chain travel
+    // (stalled nodes slip/freeze chain pulling until stallTimer expires)
     const syncAngle =
-      (forwardPullDelta / Math.max(1, CAPSTAN_CONFIG.drumRadius)) *
-      (0.35 + 0.65 * node.tension) *
-      node.side;
+      node.stallTimer > 0
+        ? 0
+        : (forwardPullDelta / Math.max(1, CAPSTAN_CONFIG.drumRadius)) *
+          (0.35 + 0.65 * node.tension) *
+          node.side;
     node.angle += node.angularVelocity * dt + syncAngle;
 
     // Advance chain link animation in lockstep with drum rotation
@@ -1389,17 +1433,37 @@
     const laneT = 0.5 + 0.5 * Math.sin(laneDamp.phase);
     laneDamp.x = laneDamp.minX + laneT * (laneDamp.maxX - laneDamp.minX);
 
-    // Check overlap with left & right capstan nodes
-    game.leftCapstan.damped =
-      Math.abs(capDamp.x - game.leftCapstan.x) <= capDamp.radius;
-    game.rightCapstan.damped =
-      Math.abs(capDamp.x - game.rightCapstan.x) <= capDamp.radius;
+    // Exact 2D circle-vs-circle sprite collision: capstan damper puck vs left/right capstan drums
+    const puckCollisionR = 44;
+    game.leftCapstan.damped = circleSpritesOverlap(
+      capDamp.x,
+      capDamp.y,
+      puckCollisionR,
+      game.leftCapstan.x,
+      game.leftCapstan.y,
+      CAPSTAN_CONFIG.radius * 0.85
+    );
+    game.rightCapstan.damped = circleSpritesOverlap(
+      capDamp.x,
+      capDamp.y,
+      puckCollisionR,
+      game.rightCapstan.x,
+      game.rightCapstan.y,
+      CAPSTAN_CONFIG.radius * 0.85
+    );
 
-    // Check overlap with the heavy wooden barge inside the channel lane
+    // Exact 2D AABB-vs-AABB sprite collision: barge-lane DAMP sweeper vs wooden barge hull
     const b = game.barge;
-    game.dampeners.bargeOverlap =
-      Math.abs(laneDamp.x - b.position.x) < laneDamp.halfW + BARGE_CONFIG.length * 0.35 &&
-      Math.abs(laneDamp.y - b.position.y) < laneDamp.halfH + BARGE_CONFIG.beam * 0.5;
+    game.dampeners.bargeOverlap = aabbSpritesOverlap(
+      laneDamp.x,
+      laneDamp.y,
+      laneDamp.halfW,
+      laneDamp.halfH,
+      b.position.x,
+      b.position.y,
+      BARGE_CONFIG.length * 0.44,
+      BARGE_CONFIG.beam * 0.46
+    );
   }
 
   function updateBarge(dt) {
@@ -1442,13 +1506,16 @@
       barge.velocity.x = Math.min(0, barge.velocity.x * -0.2);
     }
 
-    // Extra acoustic drag when the barge lane dampener sweeps across the hull
-    const dampDragMult =
-      game.acousticDampeners && game.dampeners.bargeOverlap ? 1.85 : 1.0;
+    // Extra acoustic drag & amplified opposing current pushback when dampener collides or stalls
+    const anyStalled = leftNode.stallTimer > 0 || rightNode.stallTimer > 0;
+    const dampOverlap = game.acousticDampeners && game.dampeners.bargeOverlap;
+    const dampDragMult = dampOverlap ? 1.9 : 1.0;
+    const currentPushMult =
+      game.current.phase === "EBB" && (dampOverlap || anyStalled) ? 1.55 : 1.0;
 
     // Heavy barge forward inertia with timed ebb/flood current + stronger Level 2 water resistance
     const vy = barge.velocity.y;
-    const currentAccelY = game.current.force / BARGE_CONFIG.mass;
+    const currentAccelY = (game.current.force * currentPushMult) / BARGE_CONFIG.mass;
     const waterDragForce =
       (BARGE_CONFIG.linearWaterDrag * lv.linearDragScale * vy +
         BARGE_CONFIG.quadWaterDrag * lv.quadDragScale * vy * Math.abs(vy)) *
@@ -2802,12 +2869,13 @@
     ctx.fillStyle = capOverlap ? "#ffb3b8" : PALETTE.brassBright;
     ctx.fillText("MUTE", capDamp.x, capDamp.y + 0.5);
 
-    // Clear DAMPED warning badge over any capstan node currently overlapped
+    // Clear DAMPED / STALLED warning badge over any capstan node currently collided or stalled
     for (const node of [game.leftCapstan, game.rightCapstan]) {
-      if (!node.damped) continue;
+      if (!node.damped && node.stallTimer <= 0) continue;
       ctx.font = '800 10px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
       ctx.fillStyle = "#e06c75";
-      ctx.fillText("⚠ DAMPED", node.x, node.y + CAPSTAN_CONFIG.hitRadius + 10);
+      const badge = node.stallTimer > 0 ? "⚠ STALLED" : "⚠ DAMPED";
+      ctx.fillText(badge, node.x, node.y + CAPSTAN_CONFIG.hitRadius + 10);
     }
 
     ctx.restore();
