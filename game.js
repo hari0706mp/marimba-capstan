@@ -503,6 +503,59 @@
     }),
   });
 
+  const LEVELS = Object.freeze([
+    Object.freeze({
+      id: 1,
+      name: "The Millrace",
+      acousticDampeners: false, // Level 1: no active off-beat acoustic dampeners
+      timeBonus: 0,
+      floodScale: 1.0,
+      ebbScale: 1.0,
+      impulseScale: 1.0,
+    }),
+    Object.freeze({
+      id: 2,
+      name: "Echo Chamber",
+      acousticDampeners: true,
+      timeBonus: -5,
+      floodScale: 0.95,
+      ebbScale: 1.25,
+      impulseScale: 0.92,
+    }),
+  ]);
+
+  let currentLevelIndex = 0;
+
+  function getActiveLevel() {
+    return LEVELS[currentLevelIndex] || LEVELS[0];
+  }
+
+  const OVERLAY_LAYOUT = Object.freeze({
+    panel: { x: 200, y: 120, w: 560, h: 360 },
+    winNextBtn: { x: 256, y: 362, w: 212, h: 48 },
+    winRestartBtn: { x: 492, y: 362, w: 212, h: 48 },
+    loseRestartBtn: { x: 344, y: 362, w: 272, h: 48 },
+    menuBtn: { x: 410, y: 422, w: 140, h: 32 },
+  });
+
+  const overlayUi = {
+    hoverBtn: "", // "", "next", "restart", "menu"
+  };
+
+  function startLevel(index) {
+    currentLevelIndex = Math.max(0, Math.min(LEVELS.length - 1, index));
+    resetGameState();
+    setState(STATES.PLAYING);
+  }
+
+  function startNextLevel() {
+    if (currentLevelIndex + 1 < LEVELS.length) {
+      startLevel(currentLevelIndex + 1);
+    } else {
+      startLevel(0);
+    }
+  }
+
   const MENU_LAYOUT = Object.freeze({
     panel: { x: 160, y: 84, w: 640, h: 432 },
     badge: { x: 344, y: 258, w: 272, h: 40 },
@@ -580,7 +633,8 @@
     maxSpeed: 135,
     maxForwardSpeed: 160,
     maxOffset: 30,
-    startY: CHANNEL_LAYOUT.y + CHANNEL_LAYOUT.h - 38,
+    startY: CHANNEL_LAYOUT.y + CHANNEL_LAYOUT.h - 54,
+    failY: CHANNEL_LAYOUT.y + CHANNEL_LAYOUT.h - 14,
     goalY: CHANNEL_LAYOUT.y + 38,
     weakMultipliers: Object.freeze([0.42, 0.25, 0.14]),
   });
@@ -632,15 +686,20 @@
     rampRate: 2.8,
   });
 
-  function createCurrentState(modeId) {
+  function createCurrentState(modeId, level) {
     const cfg = CURRENT_CONFIG[modeId] || CURRENT_CONFIG.ARCADE;
+    const lv = level || getActiveLevel();
+    const floodStrength = cfg.floodStrength * lv.floodScale;
+    const ebbStrength = cfg.ebbStrength * lv.ebbScale;
     return {
       phase: "FLOOD", // "FLOOD" assists forward (-Y), "EBB" pushes backward (+Y)
       direction: -1, // -1 up/forward, +1 down/backward
       duration: cfg.floodDuration,
       timeLeft: cfg.floodDuration,
-      targetStrength: cfg.floodStrength,
-      force: -cfg.floodStrength * 0.4,
+      floodStrength,
+      ebbStrength,
+      targetStrength: floodStrength,
+      force: -floodStrength * 0.4,
       flowOffset: 0,
       reverseFlash: 0,
       cycles: 0,
@@ -649,22 +708,28 @@
 
   function createInitialState() {
     const mode = getActiveMode();
+    const level = getActiveLevel();
+    const totalTime = Math.max(20, mode.timeLeft + level.timeBonus);
     return {
       mode: mode.id,
+      level: level.id,
+      levelName: level.name,
+      acousticDampeners: level.acousticDampeners,
       score: 0,
       targetScore: mode.targetScore,
       elapsed: 0,
       stateElapsed: 0,
-      timeLeft: mode.timeLeft,
-      maxTime: mode.timeLeft,
+      timeLeft: totalTime,
+      maxTime: totalTime,
       lastResult: "",
+      endReason: "",
       pulse: 0,
       lastStrikeSide: 0, // -1 left, +1 right, 0 none yet
       sameSideCount: 0,
       strikeStreak: 0,
       bestStreak: 0,
       channelOffset: 0, // synced with barge horizontal offset from center
-      current: createCurrentState(mode.id),
+      current: createCurrentState(mode.id, level),
       barge: createBargeState(),
       leftCapstan: createCapstanNode(-1, CAPSTAN_CONFIG.leftX, CAPSTAN_CONFIG.y),
       rightCapstan: createCapstanNode(1, CAPSTAN_CONFIG.rightX, CAPSTAN_CONFIG.y),
@@ -728,6 +793,17 @@
     return 0;
   }
 
+  function getOverlayButtonHit(x, y) {
+    if (pointInRect(x, y, OVERLAY_LAYOUT.menuBtn)) return "menu";
+    if (currentState === STATES.WIN) {
+      if (pointInRect(x, y, OVERLAY_LAYOUT.winNextBtn)) return "next";
+      if (pointInRect(x, y, OVERLAY_LAYOUT.winRestartBtn)) return "restart";
+    } else if (currentState === STATES.LOSE) {
+      if (pointInRect(x, y, OVERLAY_LAYOUT.loseRestartBtn)) return "restart";
+    }
+    return "";
+  }
+
   function clearInput() {
     keysDown.clear();
     pointer.overCapstan = false;
@@ -736,6 +812,7 @@
     menuUi.hoverBadge = "";
     menuUi.hoverStart = false;
     menuUi.pressStart = false;
+    overlayUi.hoverBtn = "";
     canvas.style.cursor = "default";
   }
 
@@ -815,7 +892,9 @@
 
     // Real heavy-barge forward velocity impulse (mass resists sudden motion)
     const modeScale = game.mode === MODES.HARD.id ? 0.78 : 1.0;
-    const impulse = BARGE_CONFIG.forwardImpulse * modeScale * effectiveness;
+    const levelScale = getActiveLevel().impulseScale;
+    const impulse =
+      BARGE_CONFIG.forwardImpulse * modeScale * levelScale * effectiveness;
     const barge = game.barge;
     barge.velocity.y = Math.max(
       -BARGE_CONFIG.maxForwardSpeed,
@@ -927,8 +1006,13 @@
 
     if (currentState === STATES.WIN || currentState === STATES.LOSE) {
       if (code === "Enter" || code === "Space") {
-        startNewGame();
+        if (currentState === STATES.WIN) {
+          startNextLevel();
+        } else {
+          startNewGame();
+        }
       } else if (code === "Escape" || code === "KeyM") {
+        currentLevelIndex = 0;
         resetGameState();
         setState(STATES.MENU);
       }
@@ -974,20 +1058,27 @@
     menuUi.pressStart = false;
 
     if (currentState === STATES.PLAYING && coords.inside) {
+      overlayUi.hoverBtn = "";
       const side = getCapstanHit(coords.x, coords.y);
       game.leftCapstan.hover = side < 0;
       game.rightCapstan.hover = side > 0;
       pointer.overCapstan = side !== 0;
       canvas.style.cursor = side !== 0 ? "pointer" : "default";
+    } else if (
+      (currentState === STATES.WIN || currentState === STATES.LOSE) &&
+      coords.inside
+    ) {
+      game.leftCapstan.hover = false;
+      game.rightCapstan.hover = false;
+      pointer.overCapstan = false;
+      overlayUi.hoverBtn = getOverlayButtonHit(coords.x, coords.y);
+      canvas.style.cursor = overlayUi.hoverBtn ? "pointer" : "default";
     } else {
       game.leftCapstan.hover = false;
       game.rightCapstan.hover = false;
       pointer.overCapstan = false;
-      canvas.style.cursor =
-        (currentState === STATES.WIN || currentState === STATES.LOSE) &&
-        coords.inside
-          ? "pointer"
-          : "default";
+      overlayUi.hoverBtn = "";
+      canvas.style.cursor = "default";
     }
   });
 
@@ -999,10 +1090,11 @@
     menuUi.hoverBadge = "";
     menuUi.hoverStart = false;
     menuUi.pressStart = false;
+    overlayUi.hoverBtn = "";
     canvas.style.cursor = "default";
   });
 
-  // Accurate mouse click handling for menu controls, capstan clicks, and win/lose retry
+  // Accurate mouse click handling for menu controls, capstan clicks, and win/lose buttons
   canvas.addEventListener("mousedown", (event) => {
     if (event.button !== 0) return;
 
@@ -1026,7 +1118,16 @@
     }
 
     if (currentState === STATES.WIN || currentState === STATES.LOSE) {
-      startNewGame();
+      const hit = getOverlayButtonHit(coords.x, coords.y);
+      if (hit === "next") {
+        startNextLevel();
+      } else if (hit === "restart") {
+        startNewGame();
+      } else if (hit === "menu") {
+        currentLevelIndex = 0;
+        resetGameState();
+        setState(STATES.MENU);
+      }
       return;
     }
 
@@ -1046,7 +1147,7 @@
         coords.inside && pointInRect(coords.x, coords.y, MENU_LAYOUT.startBtn);
       menuUi.pressStart = false;
       if (releasedOnBtn) {
-        startNewGame();
+        startLevel(0);
       }
     }
   });
@@ -1114,7 +1215,7 @@
       cur.direction = nextIsFlood ? -1 : 1;
       cur.duration = nextIsFlood ? cfg.floodDuration : cfg.ebbDuration;
       cur.timeLeft = cur.duration;
-      cur.targetStrength = nextIsFlood ? cfg.floodStrength : cfg.ebbStrength;
+      cur.targetStrength = nextIsFlood ? cur.floodStrength : cur.ebbStrength;
       cur.reverseFlash = 1;
       cur.cycles += 1;
 
@@ -1195,12 +1296,12 @@
     const prevBaseY = barge.position.y - barge.movement.bobOffset;
     let nextBaseY = prevBaseY + barge.velocity.y * dt;
 
-    // Clamp strictly between start dock and upper goal gate
+    // Dock-based victory at goalY & fail-boundary defeat at failY
     if (nextBaseY < BARGE_CONFIG.goalY) {
       nextBaseY = BARGE_CONFIG.goalY;
       barge.velocity.y = 0;
-    } else if (nextBaseY > BARGE_CONFIG.startY) {
-      nextBaseY = BARGE_CONFIG.startY;
+    } else if (nextBaseY > BARGE_CONFIG.failY + 6) {
+      nextBaseY = BARGE_CONFIG.failY + 6;
       barge.velocity.y = 0;
     }
 
@@ -1289,11 +1390,17 @@
         }
       }
 
-      if (game.timeLeft <= 0) {
-        setState(STATES.LOSE);
-      } else if (game.barge.progress >= 0.992) {
+      const bargeBaseY = game.barge.position.y - game.barge.movement.bobOffset;
+      if (bargeBaseY <= BARGE_CONFIG.goalY + 2) {
+        game.endReason = "DOCKED AT GATE";
         game.score = Math.max(game.score, game.targetScore);
         setState(STATES.WIN);
+      } else if (bargeBaseY >= BARGE_CONFIG.failY) {
+        game.endReason = "FAIL BOUNDARY BREACHED";
+        setState(STATES.LOSE);
+      } else if (game.timeLeft <= 0) {
+        game.endReason = "TIME EXPIRED";
+        setState(STATES.LOSE);
       }
     }
   }
@@ -1339,7 +1446,10 @@
     // Top-left state badge
     ctx.textAlign = "left";
     ctx.fillStyle = PALETTE.tealBright;
-    const modeTag = currentState === STATES.PLAYING ? `  •  ${game.mode}` : "";
+    const modeTag =
+      currentState === STATES.PLAYING
+        ? `  •  LVL ${game.level} (${game.mode})  •  DAMPENERS: ${game.acousticDampeners ? "ON" : "OFF"}`
+        : "";
     ctx.fillText(`STATE: ${currentState}${modeTag}`, 32, 28);
 
     // Top-right FPS readout
@@ -2012,7 +2122,7 @@
     ctx.fillStyle = "rgba(215, 228, 228, 0.25)";
     ctx.fillRect(ch.x + 6, carriageY - 4, ch.w - 12, 2);
 
-    // Goal dock finish line at top of channel & start dock marker at bottom
+    // Goal dock finish line at top of channel, start marker, & fail boundary at bottom
     ctx.save();
     ctx.setLineDash([6, 5]);
     ctx.strokeStyle = PALETTE.tealBright;
@@ -2028,6 +2138,19 @@
     ctx.moveTo(ch.x + 12, BARGE_CONFIG.startY);
     ctx.lineTo(ch.x + ch.w - 12, BARGE_CONFIG.startY);
     ctx.stroke();
+
+    // Fail boundary hazard strip & dashed coral line
+    const failDist = BARGE_CONFIG.failY - (game.barge.position.y - game.barge.movement.bobOffset);
+    const dangerPulse = failDist < 34 ? 0.55 + 0.45 * Math.sin(bgTime * 14) : 0.7;
+    ctx.fillStyle = `rgba(224, 108, 117, ${failDist < 34 ? 0.16 * dangerPulse : 0.08})`;
+    ctx.fillRect(ch.x + 6, BARGE_CONFIG.failY, ch.w - 12, ch.y + ch.h - 6 - BARGE_CONFIG.failY);
+
+    ctx.strokeStyle = `rgba(224, 108, 117, ${dangerPulse})`;
+    ctx.lineWidth = failDist < 34 ? 2.5 : 1.8;
+    ctx.beginPath();
+    ctx.moveTo(ch.x + 8, BARGE_CONFIG.failY);
+    ctx.lineTo(ch.x + ch.w - 8, BARGE_CONFIG.failY);
+    ctx.stroke();
     ctx.setLineDash([]);
 
     ctx.font = '700 9px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
@@ -2035,6 +2158,10 @@
     ctx.textBaseline = "bottom";
     ctx.fillStyle = PALETTE.tealBright;
     ctx.fillText("DOCK GATE", ch.cx, BARGE_CONFIG.goalY - 4);
+
+    ctx.textBaseline = "top";
+    ctx.fillStyle = `rgba(224, 108, 117, ${Math.min(1, dangerPulse + 0.15)})`;
+    ctx.fillText("FAIL BOUNDARY", ch.cx, BARGE_CONFIG.failY + 2);
     ctx.restore();
 
     // Channel label etched on top header bar
@@ -2673,22 +2800,178 @@
     ctx.restore();
   }
 
-  function renderWin() {
-    drawCenterPanel(
-      PALETTE.winAccent,
-      "YOU WIN",
-      `Score: ${game.score}   •   Time: ${game.elapsed.toFixed(1)}s`,
-      "ENTER / SPACE / R or Click to Play Again   •   ESC / M: Menu"
+  function drawOverlayButton(rect, label, accent, filled, hovered) {
+    ctx.save();
+    const lift = hovered ? -1.5 : 0;
+    const x = rect.x;
+    const y = rect.y + lift;
+
+    if (hovered) {
+      ctx.shadowColor = accent;
+      ctx.shadowBlur = 14;
+    }
+
+    if (filled) {
+      ctx.fillStyle = hovered ? "#6df0ca" : accent;
+    } else {
+      ctx.fillStyle = hovered ? "rgba(255, 255, 255, 0.1)" : "rgba(18, 23, 25, 0.9)";
+    }
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.roundRect(x, y, rect.w, rect.h, 8);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.save();
+    ctx.font = '800 14px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = filled ? "#0a1516" : hovered ? "#ffffff" : accent;
+    ctx.fillText(label, x + rect.w / 2, y + rect.h / 2 + 0.5);
+    ctx.restore();
+  }
+
+  function drawResultOverlay(isWin) {
+    // Render the final playing scene dimmed behind the overlay for continuity
+    renderPlaying();
+
+    const p = OVERLAY_LAYOUT.panel;
+    const accent = isWin ? PALETTE.winAccent : PALETTE.loseAccent;
+    const hasNextLevel = currentLevelIndex + 1 < LEVELS.length;
+
+    ctx.save();
+    ctx.fillStyle = "rgba(8, 10, 12, 0.62)";
+    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+    // Panel shadow
+    ctx.fillStyle = "rgba(0, 0, 0, 0.55)";
+    ctx.beginPath();
+    ctx.roundRect(p.x + 5, p.y + 8, p.w, p.h, 14);
+    ctx.fill();
+
+    // Panel surface
+    const grad = ctx.createLinearGradient(p.x, p.y, p.x, p.y + p.h);
+    grad.addColorStop(0, "rgba(24, 30, 32, 0.96)");
+    grad.addColorStop(1, "rgba(16, 18, 20, 0.98)");
+    ctx.fillStyle = grad;
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(p.x, p.y, p.w, p.h, 12);
+    ctx.fill();
+    ctx.stroke();
+
+    // Inner brass accent frame
+    ctx.strokeStyle = "rgba(202, 164, 92, 0.25)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(p.x + 10, p.y + 10, p.w - 20, p.h - 20, 8);
+    ctx.stroke();
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+
+    // Level badge
+    ctx.font = '700 11px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.fillStyle = PALETTE.brassBright;
+    ctx.fillText(
+      `LEVEL ${game.level}: ${game.levelName.toUpperCase()}  •  DAMPENERS ${game.acousticDampeners ? "ON" : "OFF"}`,
+      WIDTH / 2,
+      p.y + 42
     );
+
+    // Title
+    ctx.font = '800 38px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.fillStyle = accent;
+    ctx.fillText(isWin ? "DOCKED — VICTORY" : "DEFEAT", WIDTH / 2, p.y + 92);
+
+    // Reason subtitle
+    ctx.font = '600 14px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.fillStyle = PALETTE.textLight;
+    ctx.fillText(
+      game.endReason || (isWin ? "DOCKED AT GATE" : "TRY AGAIN"),
+      WIDTH / 2,
+      p.y + 128
+    );
+
+    // Stats card row
+    const statsY = p.y + 186;
+    const stats = isWin
+      ? [
+          ["TIME", `${game.elapsed.toFixed(1)}s`],
+          ["SCORE", `${game.score}`],
+          ["BEST STREAK", `×${game.bestStreak}`],
+          ["STRIKES", `${game.leftCapstan.clicks}/${game.rightCapstan.clicks}`],
+        ]
+      : [
+          ["PULL", `${Math.round(game.barge.progress * 100)}%`],
+          ["TIME", `${game.elapsed.toFixed(1)}s`],
+          ["BEST STREAK", `×${game.bestStreak}`],
+          ["STRIKES", `${game.leftCapstan.clicks}/${game.rightCapstan.clicks}`],
+        ];
+    const colW = (p.w - 64) / stats.length;
+    for (let i = 0; i < stats.length; i++) {
+      const cx = p.x + 32 + colW * (i + 0.5);
+      ctx.fillStyle = "rgba(10, 14, 16, 0.72)";
+      ctx.strokeStyle = "rgba(92, 230, 224, 0.16)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(cx - colW / 2 + 5, statsY - 26, colW - 10, 52, 6);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = '700 9px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+      ctx.fillStyle = PALETTE.textMuted;
+      ctx.fillText(stats[i][0], cx, statsY - 10);
+
+      ctx.font = '800 18px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+      ctx.fillStyle = PALETTE.textLight;
+      ctx.fillText(stats[i][1], cx, statsY + 10);
+    }
+
+    // Buttons
+    if (isWin) {
+      drawOverlayButton(
+        OVERLAY_LAYOUT.winNextBtn,
+        hasNextLevel ? `NEXT LEVEL (${game.level + 1}) →` : "REPLAY LEVEL 1",
+        PALETTE.winAccent,
+        true,
+        overlayUi.hoverBtn === "next"
+      );
+      drawOverlayButton(
+        OVERLAY_LAYOUT.winRestartBtn,
+        "RESTART (R)",
+        PALETTE.tealBright,
+        false,
+        overlayUi.hoverBtn === "restart"
+      );
+    } else {
+      drawOverlayButton(
+        OVERLAY_LAYOUT.loseRestartBtn,
+        "INSTANT RESTART (R)",
+        PALETTE.loseAccent,
+        true,
+        overlayUi.hoverBtn === "restart"
+      );
+    }
+
+    // Subtle MENU button
+    ctx.font = '600 12px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.fillStyle =
+      overlayUi.hoverBtn === "menu" ? PALETTE.tealBright : PALETTE.textMuted;
+    ctx.fillText("← MENU (ESC / M)", WIDTH / 2, OVERLAY_LAYOUT.menuBtn.y + 16);
+
+    ctx.restore();
+  }
+
+  function renderWin() {
+    drawResultOverlay(true);
   }
 
   function renderLose() {
-    drawCenterPanel(
-      PALETTE.loseAccent,
-      "YOU LOSE",
-      `Score: ${game.score}   •   Time: ${game.elapsed.toFixed(1)}s`,
-      "ENTER / SPACE / R or Click to Retry   •   ESC / M: Menu"
-    );
+    drawResultOverlay(false);
   }
 
   function render() {
