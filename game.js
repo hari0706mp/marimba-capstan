@@ -2205,12 +2205,12 @@
       ctx.fillText(`TIME: ${game.timeLeft.toFixed(1)}s`, WIDTH - 32, 50);
 
       // Dual Left / Right Chain-Tension HUD Bar (top-left under SCORE)
-      const tBarW = 82;
+      const tBarW = 78;
       const tBarH = 6;
-      const tY = 74;
+      const tY = 76;
       const sides = [
         { label: "L", x: 32, val: game.barge.chainTension.left, stalled: game.leftCapstan.stallTimer > 0 },
-        { label: "R", x: 138, val: game.barge.chainTension.right, stalled: game.rightCapstan.stallTimer > 0 },
+        { label: "R", x: 162, val: game.barge.chainTension.right, stalled: game.rightCapstan.stallTimer > 0 },
       ];
       ctx.font = '700 9px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
       ctx.textAlign = "left";
@@ -2218,8 +2218,9 @@
       ctx.fillText("CHAIN TENSION", 32, tY - 12);
 
       for (const s of sides) {
-        ctx.fillStyle = "rgba(10, 14, 16, 0.8)";
-        ctx.strokeStyle = s.stalled ? "rgba(224, 108, 117, 0.7)" : "rgba(92, 230, 224, 0.25)";
+        const pct = Math.round(Math.min(1, s.val) * 100);
+        ctx.fillStyle = "rgba(10, 14, 16, 0.84)";
+        ctx.strokeStyle = s.stalled ? "rgba(224, 108, 117, 0.78)" : "rgba(92, 230, 224, 0.28)";
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.roundRect(s.x + 12, tY, tBarW, tBarH, 3);
@@ -2238,6 +2239,8 @@
 
         ctx.fillStyle = s.stalled ? "#e06c75" : PALETTE.textLight;
         ctx.fillText(s.label, s.x, tY - 1);
+        ctx.fillStyle = s.stalled ? "#e06c75" : PALETTE.textMuted;
+        ctx.fillText(s.stalled ? "STL" : `${pct}%`, s.x + 12 + tBarW + 5, tY - 1);
       }
 
       // Left / right capstan & barge state diagnostics
@@ -3825,13 +3828,31 @@
     ctx.fillStyle = PALETTE.tealMain;
     ctx.fillRect(barX, barY, barW * progress, barH);
 
-    // Styled bottom control-hint strip with keycap pills
-    const stripW = 688;
-    const stripH = 32;
-    const stripX = (WIDTH - stripW) / 2;
-    const stripY = 508;
-    ctx.fillStyle = "rgba(10, 14, 16, 0.72)";
-    ctx.strokeStyle = "rgba(92, 230, 224, 0.2)";
+    // Styled, pixel-centered bottom control-hint strip with keycap pills
+    const hintItems = [
+      ["A / ←", "Left"],
+      ["D / →", "Right"],
+      ["CLICK", "Pulse"],
+      ["R", "Restart"],
+      ["V", "Mute"],
+      ["ESC", "Menu"],
+    ];
+    const chipGap = 16;
+    let totalChipsW = 0;
+    for (let i = 0; i < hintItems.length; i++) {
+      ctx.font = '700 11px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+      const keyW = Math.max(28, ctx.measureText(hintItems[i][0]).width + 14);
+      ctx.font = '500 12px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+      const descW = ctx.measureText(hintItems[i][1]).width;
+      totalChipsW += keyW + 8 + descW + (i < hintItems.length - 1 ? chipGap : 0);
+    }
+
+    const stripW = Math.ceil(totalChipsW + 36);
+    const stripH = 34;
+    const stripX = Math.round((WIDTH - stripW) / 2);
+    const stripY = 507;
+    ctx.fillStyle = "rgba(10, 14, 16, 0.78)";
+    ctx.strokeStyle = "rgba(92, 230, 224, 0.24)";
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.roundRect(stripX, stripY, stripW, stripH, 8);
@@ -3840,12 +3861,10 @@
 
     let hx = stripX + 18;
     const hy = stripY + stripH / 2;
-    hx += drawKeyChip(hx, hy, "A / ←", "Left") + 16;
-    hx += drawKeyChip(hx, hy, "D / →", "Right") + 16;
-    hx += drawKeyChip(hx, hy, "CLICK", "Pulse") + 16;
-    hx += drawKeyChip(hx, hy, "R", "Restart") + 16;
-    hx += drawKeyChip(hx, hy, "V", "Mute") + 16;
-    drawKeyChip(hx, hy, "ESC", "Menu");
+    for (let i = 0; i < hintItems.length; i++) {
+      hx += drawKeyChip(hx, hy, hintItems[i][0], hintItems[i][1]);
+      if (i < hintItems.length - 1) hx += chipGap;
+    }
 
     ctx.restore();
   }
