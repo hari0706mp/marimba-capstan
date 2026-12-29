@@ -2842,6 +2842,108 @@
     ctx.stroke();
     ctx.setLineDash([]);
 
+    // Compute exact instantaneous velocity for predictive movement telegraphs
+    const speedScale = game.mode === MODES.HARD.id ? 1.2 : 1.0;
+    const capAmp = (capDamp.maxX - capDamp.minX) * 0.5;
+    const capOmega = capDamp.speed * speedScale;
+    const capVx = capAmp * Math.cos(capDamp.phase) * capOmega;
+    const capDir = capVx >= 0 ? 1 : -1;
+
+    // Predictive ghost rings projecting future dampener positions along the sine sweep
+    const leadTimes = [0.35, 0.7];
+    for (let i = 0; i < leadTimes.length; i++) {
+      const futurePhase = capDamp.phase + capOmega * leadTimes[i];
+      const futureX = capDamp.minX + (0.5 + 0.5 * Math.sin(futurePhase)) * (capDamp.maxX - capDamp.minX);
+      const ghostAlpha = i === 0 ? 0.34 : 0.18;
+
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.arc(futureX, capDamp.y, 26 - i * 4, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(232, 168, 92, ${ghostAlpha})`;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+
+    // Subtle directional velocity chevron arrow showing which way MUTE puck is heading
+    ctx.save();
+    ctx.strokeStyle = "rgba(232, 168, 92, 0.78)";
+    ctx.lineWidth = 2.2;
+    const arrowX = capDamp.x + capDir * 28;
+    ctx.beginPath();
+    ctx.moveTo(arrowX - capDir * 6, capDamp.y - 6);
+    ctx.lineTo(arrowX, capDamp.y);
+    ctx.lineTo(arrowX - capDir * 6, capDamp.y + 6);
+    ctx.stroke();
+    ctx.restore();
+
+    // Animated danger rings, proximity bars, & warning indicators around capstans BEFORE dampener arrives
+    for (const node of [game.leftCapstan, game.rightCapstan]) {
+      const dist = Math.abs(node.x - capDamp.x);
+      const approaching = (node.x - capDamp.x) * capVx > 0;
+      const warnRange = 260;
+      const isIncoming = !node.damped && approaching && dist < warnRange;
+      const isThreatened = node.damped || node.stallTimer > 0 || isIncoming;
+
+      if (!isThreatened) continue;
+
+      const urgency = node.damped || node.stallTimer > 0
+        ? 1
+        : Math.max(0, Math.min(1, 1 - dist / warnRange));
+      const fastPulse = 0.5 + 0.5 * Math.sin(bgTime * (6 + urgency * 12));
+      const ringRgb = urgency > 0.62 || node.damped || node.stallTimer > 0
+        ? "224, 108, 117"
+        : "232, 168, 92";
+
+      // Rotating dashed danger ring tightening toward the capstan as dampener closes in
+      ctx.save();
+      ctx.translate(node.x, node.y);
+      ctx.rotate(bgTime * (1.2 + urgency * 2.4) * (node.side < 0 ? -1 : 1));
+      ctx.setLineDash([10, 8]);
+      const dangerR = CAPSTAN_CONFIG.hitRadius + 16 - urgency * 14 + fastPulse * 3;
+      ctx.beginPath();
+      ctx.arc(0, 0, dangerR, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(${ringRgb}, ${0.32 + urgency * 0.48 + fastPulse * 0.16})`;
+      ctx.lineWidth = 1.6 + urgency * 1.4;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+
+      // Secondary inner danger fill halo during imminent / active threat
+      if (urgency > 0.45) {
+        ctx.beginPath();
+        ctx.arc(node.x, node.y, CAPSTAN_CONFIG.radius + 8, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(${ringRgb}, ${(urgency - 0.35) * (0.45 + fastPulse * 0.35)})`;
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+      }
+
+      // Warning indicator label & compact proximity fill bar
+      ctx.font = '800 10px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+      ctx.fillStyle = `rgba(${ringRgb}, ${0.78 + fastPulse * 0.22})`;
+      const badge = node.stallTimer > 0
+        ? "⚠ STALLED"
+        : node.damped
+          ? "⚠ DAMPED"
+          : node.side < 0
+            ? "INCOMING ◄"
+            : "► INCOMING";
+      const badgeY = node.y + CAPSTAN_CONFIG.hitRadius + 10;
+      ctx.fillText(badge, node.x, badgeY);
+
+      if (isIncoming) {
+        const barW = 74;
+        const barX = node.x - barW / 2;
+        const barY = badgeY + 6;
+        ctx.fillStyle = "rgba(255, 255, 255, 0.1)";
+        ctx.fillRect(barX, barY, barW, 2.5);
+        ctx.fillStyle = `rgb(${ringRgb})`;
+        ctx.fillRect(barX, barY, barW * urgency, 2.5);
+      }
+    }
+
     // Moving acoustic muting field centered on capDamp.x
     const capOverlap = game.leftCapstan.damped || game.rightCapstan.damped;
     ctx.beginPath();
@@ -2868,15 +2970,6 @@
     ctx.font = '800 8px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
     ctx.fillStyle = capOverlap ? "#ffb3b8" : PALETTE.brassBright;
     ctx.fillText("MUTE", capDamp.x, capDamp.y + 0.5);
-
-    // Clear DAMPED / STALLED warning badge over any capstan node currently collided or stalled
-    for (const node of [game.leftCapstan, game.rightCapstan]) {
-      if (!node.damped && node.stallTimer <= 0) continue;
-      ctx.font = '800 10px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
-      ctx.fillStyle = "#e06c75";
-      const badge = node.stallTimer > 0 ? "⚠ STALLED" : "⚠ DAMPED";
-      ctx.fillText(badge, node.x, node.y + CAPSTAN_CONFIG.hitRadius + 10);
-    }
 
     ctx.restore();
   }
