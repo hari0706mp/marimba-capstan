@@ -758,6 +758,31 @@
     };
   }
 
+  function createDampeners() {
+    return {
+      capstan: {
+        x: WIDTH / 2,
+        y: CAPSTAN_CONFIG.y,
+        minX: CAPSTAN_CONFIG.leftX,
+        maxX: CAPSTAN_CONFIG.rightX,
+        radius: 66,
+        speed: 1.15, // rad/s predictable sinusoidal sweep
+        phase: 0.4,
+      },
+      lane: {
+        x: CHANNEL_LAYOUT.cx,
+        y: 314,
+        minX: CHANNEL_LAYOUT.x + 24,
+        maxX: CHANNEL_LAYOUT.x + CHANNEL_LAYOUT.w - 24,
+        halfW: 24,
+        halfH: 14,
+        speed: 1.85,
+        phase: 1.2,
+      },
+      bargeOverlap: false,
+    };
+  }
+
   function createInitialState() {
     const mode = getActiveMode();
     const level = getActiveLevel();
@@ -783,6 +808,7 @@
       channelOffset: 0, // synced with barge horizontal offset from center
       current: createCurrentState(mode.id, level),
       rhythm: createRhythmState(mode.id),
+      dampeners: createDampeners(),
       barge: createBargeState(),
       leftCapstan: createCapstanNode(-1, CAPSTAN_CONFIG.leftX, CAPSTAN_CONFIG.y),
       rightCapstan: createCapstanNode(1, CAPSTAN_CONFIG.rightX, CAPSTAN_CONFIG.y),
@@ -947,7 +973,15 @@
 
     game.lastStrikeSide = side;
 
-    const strongStrike = isAlternating && !isOffBeat;
+    // Moving acoustic dampener sweeping over the struck capstan node
+    let hitDampener = false;
+    if (game.acousticDampeners && node.damped) {
+      hitDampener = true;
+      effectiveness *= 0.5;
+      game.strikeStreak = 0;
+    }
+
+    const strongStrike = isAlternating && !isOffBeat && !hitDampener;
 
     // Ratchet drum & chain tension impulse scaled by strike effectiveness
     node.clicks += 1;
@@ -999,18 +1033,20 @@
       side,
     });
 
-    // Floating callout communicating strong on-beat vs off-beat dampened vs weak repeat
-    const label = !isAlternating
-      ? `WEAK ${Math.round(effectiveness * 100)}%`
-      : isOffBeat
-        ? "OFF-BEAT 38%"
-        : game.acousticDampeners
-          ? game.strikeStreak >= 2
-            ? `ON-BEAT ×${game.strikeStreak}`
-            : "ON-BEAT!"
-          : game.strikeStreak >= 2
-            ? `ALT ×${game.strikeStreak}`
-            : "PULL!";
+    // Floating callout communicating strong on-beat vs dampened vs off-beat vs weak repeat
+    const label = hitDampener
+      ? "DAMPENED!"
+      : !isAlternating
+        ? `WEAK ${Math.round(effectiveness * 100)}%`
+        : isOffBeat
+          ? "OFF-BEAT 38%"
+          : game.acousticDampeners
+            ? game.strikeStreak >= 2
+              ? `ON-BEAT ×${game.strikeStreak}`
+              : "ON-BEAT!"
+            : game.strikeStreak >= 2
+              ? `ALT ×${game.strikeStreak}`
+              : "PULL!";
     game.callouts.push({
       x: node.x,
       y: node.y - CAPSTAN_CONFIG.radius - 26,
@@ -1333,6 +1369,39 @@
     r.beatFlash = Math.max(0, r.beatFlash - dt * 4.5);
   }
 
+  function updateDampeners(dt) {
+    game.leftCapstan.damped = false;
+    game.rightCapstan.damped = false;
+    game.dampeners.bargeOverlap = false;
+
+    if (!game.acousticDampeners) return;
+
+    const capDamp = game.dampeners.capstan;
+    const laneDamp = game.dampeners.lane;
+    const speedScale = game.mode === MODES.HARD.id ? 1.2 : 1.0;
+
+    // Predictable sinusoidal horizontal sweeps
+    capDamp.phase += dt * capDamp.speed * speedScale;
+    const capT = 0.5 + 0.5 * Math.sin(capDamp.phase);
+    capDamp.x = capDamp.minX + capT * (capDamp.maxX - capDamp.minX);
+
+    laneDamp.phase += dt * laneDamp.speed * speedScale;
+    const laneT = 0.5 + 0.5 * Math.sin(laneDamp.phase);
+    laneDamp.x = laneDamp.minX + laneT * (laneDamp.maxX - laneDamp.minX);
+
+    // Check overlap with left & right capstan nodes
+    game.leftCapstan.damped =
+      Math.abs(capDamp.x - game.leftCapstan.x) <= capDamp.radius;
+    game.rightCapstan.damped =
+      Math.abs(capDamp.x - game.rightCapstan.x) <= capDamp.radius;
+
+    // Check overlap with the heavy wooden barge inside the channel lane
+    const b = game.barge;
+    game.dampeners.bargeOverlap =
+      Math.abs(laneDamp.x - b.position.x) < laneDamp.halfW + BARGE_CONFIG.length * 0.35 &&
+      Math.abs(laneDamp.y - b.position.y) < laneDamp.halfH + BARGE_CONFIG.beam * 0.5;
+  }
+
   function updateBarge(dt) {
     const barge = game.barge;
     const leftNode = game.leftCapstan;
@@ -1373,12 +1442,17 @@
       barge.velocity.x = Math.min(0, barge.velocity.x * -0.2);
     }
 
+    // Extra acoustic drag when the barge lane dampener sweeps across the hull
+    const dampDragMult =
+      game.acousticDampeners && game.dampeners.bargeOverlap ? 1.85 : 1.0;
+
     // Heavy barge forward inertia with timed ebb/flood current + stronger Level 2 water resistance
     const vy = barge.velocity.y;
     const currentAccelY = game.current.force / BARGE_CONFIG.mass;
     const waterDragForce =
-      BARGE_CONFIG.linearWaterDrag * lv.linearDragScale * vy +
-      BARGE_CONFIG.quadWaterDrag * lv.quadDragScale * vy * Math.abs(vy);
+      (BARGE_CONFIG.linearWaterDrag * lv.linearDragScale * vy +
+        BARGE_CONFIG.quadWaterDrag * lv.quadDragScale * vy * Math.abs(vy)) *
+      dampDragMult;
     const dragAccelY = -waterDragForce / BARGE_CONFIG.mass;
 
     barge.velocity.y += (currentAccelY + dragAccelY) * dt;
@@ -1456,6 +1530,7 @@
 
       updateCurrent(dt);
       updateRhythm(dt);
+      updateDampeners(dt);
       const forwardPullDelta = updateBarge(dt);
       updateCapstanNode(game.leftCapstan, false, forwardPullDelta, dt);
       updateCapstanNode(game.rightCapstan, false, forwardPullDelta, dt);
@@ -2638,6 +2713,106 @@
     ctx.restore();
   }
 
+  function drawDampeners() {
+    const capDamp = game.dampeners.capstan;
+    const laneDamp = game.dampeners.lane;
+    const ch = CHANNEL_LAYOUT;
+    const pulse = 0.5 + 0.5 * Math.sin(bgTime * 7);
+
+    ctx.save();
+
+    // --- 1. Barge-lane horizontal sweeper rail & felt-brass dampener block ---
+    ctx.strokeStyle = "rgba(224, 108, 117, 0.28)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(ch.x + 8, laneDamp.y);
+    ctx.lineTo(ch.x + ch.w - 8, laneDamp.y);
+    ctx.stroke();
+
+    // Acoustic muting zone aura behind the barge lane sweeper
+    ctx.fillStyle = game.dampeners.bargeOverlap
+      ? `rgba(224, 108, 117, ${0.24 + pulse * 0.14})`
+      : `rgba(232, 168, 92, ${0.12 + pulse * 0.08})`;
+    ctx.beginPath();
+    ctx.roundRect(
+      laneDamp.x - laneDamp.halfW - 6,
+      laneDamp.y - laneDamp.halfH - 5,
+      (laneDamp.halfW + 6) * 2,
+      (laneDamp.halfH + 5) * 2,
+      7
+    );
+    ctx.fill();
+
+    // Heavy brass & dark felt sweeper block
+    ctx.fillStyle = "#2b1c18";
+    ctx.strokeStyle = game.dampeners.bargeOverlap ? "#e06c75" : "#e8a85c";
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.roundRect(
+      laneDamp.x - laneDamp.halfW,
+      laneDamp.y - laneDamp.halfH,
+      laneDamp.halfW * 2,
+      laneDamp.halfH * 2,
+      5
+    );
+    ctx.fill();
+    ctx.stroke();
+
+    // Muted wave slash icon on sweeper block
+    ctx.font = '700 8px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = game.dampeners.bargeOverlap ? "#ffb3b8" : "#f0c98d";
+    ctx.fillText("DAMP", laneDamp.x, laneDamp.y + 0.5);
+
+    // --- 2. Overhead capstan-node sweeper wire & pendulum dampener ---
+    ctx.strokeStyle = "rgba(232, 168, 92, 0.24)";
+    ctx.setLineDash([4, 5]);
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(capDamp.minX, capDamp.y);
+    ctx.lineTo(capDamp.maxX, capDamp.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Moving acoustic muting field centered on capDamp.x
+    const capOverlap = game.leftCapstan.damped || game.rightCapstan.damped;
+    ctx.beginPath();
+    ctx.arc(capDamp.x, capDamp.y, 44 + pulse * 6, 0, Math.PI * 2);
+    ctx.fillStyle = capOverlap
+      ? `rgba(224, 108, 117, ${0.18 + pulse * 0.1})`
+      : `rgba(232, 168, 92, ${0.09 + pulse * 0.05})`;
+    ctx.fill();
+    ctx.strokeStyle = capOverlap
+      ? `rgba(224, 108, 117, ${0.65 + pulse * 0.25})`
+      : "rgba(232, 168, 92, 0.45)";
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    // Inner felt damper puck
+    ctx.beginPath();
+    ctx.arc(capDamp.x, capDamp.y, 16, 0, Math.PI * 2);
+    ctx.fillStyle = "#2b1c18";
+    ctx.fill();
+    ctx.strokeStyle = capOverlap ? "#e06c75" : PALETTE.brassBright;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.font = '800 8px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.fillStyle = capOverlap ? "#ffb3b8" : PALETTE.brassBright;
+    ctx.fillText("MUTE", capDamp.x, capDamp.y + 0.5);
+
+    // Clear DAMPED warning badge over any capstan node currently overlapped
+    for (const node of [game.leftCapstan, game.rightCapstan]) {
+      if (!node.damped) continue;
+      ctx.font = '800 10px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+      ctx.fillStyle = "#e06c75";
+      ctx.fillText("⚠ DAMPED", node.x, node.y + CAPSTAN_CONFIG.hitRadius + 10);
+    }
+
+    ctx.restore();
+  }
+
   function drawCapstanNode(node, isHeld, labelText) {
     const { x, y, angle, side, hover, flash, tension, pawlBounce } = node;
     const outerR = CAPSTAN_CONFIG.radius;
@@ -2928,6 +3103,11 @@
 
     // 3. Detailed heavy wooden barge floating inside the channel
     drawWoodenBarge();
+
+    // 3b. Level 2 moving off-beat acoustic dampeners & predictable sweep rails
+    if (game.acousticDampeners) {
+      drawDampeners();
+    }
 
     // 4. Channel wall fairlead anchor points
     drawAnchorPoint(leftAnchorX, chainY, barge.chainTension.left, leftNode.tautTimer);
