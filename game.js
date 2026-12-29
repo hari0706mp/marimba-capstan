@@ -456,16 +456,30 @@
 
   buildBackdropCache();
 
+  const CHANNEL_LAYOUT = Object.freeze({
+    x: 396,
+    y: 204,
+    w: 168,
+    h: 256,
+    cx: WIDTH / 2,
+    anchorY: 334,
+    maxShift: 36,
+  });
+
   const CAPSTAN_CONFIG = Object.freeze({
-    x: WIDTH / 2,
-    y: 356,
-    radius: 74,
-    hitRadius: 108,
+    leftX: 244,
+    rightX: 716,
+    y: 334,
+    radius: 62,
+    drumRadius: 48,
+    hitRadius: 94,
     spokeCount: 6,
-    keyAccel: 7.5,
-    maxSpeed: 5.2,
+    ratchetTeeth: 16,
+    keyAccel: 8.5,
+    maxSpeed: 5.5,
     damping: 4.5,
-    clickImpulse: 2.6,
+    clickImpulse: 2.9,
+    chainLinkSpacing: 14,
   });
 
   const MODES = Object.freeze({
@@ -534,6 +548,22 @@
     selectedMode = modeId;
   }
 
+  function createCapstanNode(side, x, y) {
+    return {
+      side, // -1 left, +1 right
+      x,
+      y,
+      angle: side < 0 ? -0.2 : 0.2,
+      angularVelocity: 0,
+      chainOffset: 0,
+      clicks: 0,
+      hover: false,
+      flash: 0,
+      tension: 0.25,
+      pawlBounce: 0,
+    };
+  }
+
   function createInitialState() {
     const mode = getActiveMode();
     return {
@@ -546,18 +576,10 @@
       maxTime: mode.timeLeft,
       lastResult: "",
       pulse: 0,
-      capstan: {
-        x: CAPSTAN_CONFIG.x,
-        y: CAPSTAN_CONFIG.y,
-        angle: 0,
-        angularVelocity: 0,
-        clicks: 0,
-        lastDirection: 0, // -1 CCW (left), +1 CW (right)
-        hoverSide: 0, // -1 left half, +1 right half, 0 outside
-        flashLeft: 0,
-        flashRight: 0,
-        ripples: [],
-      },
+      channelOffset: 0, // horizontal offset of the tension carriage inside the channel
+      leftCapstan: createCapstanNode(-1, CAPSTAN_CONFIG.leftX, CAPSTAN_CONFIG.y),
+      rightCapstan: createCapstanNode(1, CAPSTAN_CONFIG.rightX, CAPSTAN_CONFIG.y),
+      ripples: [],
     };
   }
 
@@ -603,19 +625,23 @@
     };
   }
 
+  function getCapstanNode(side) {
+    return side < 0 ? game.leftCapstan : game.rightCapstan;
+  }
+
   function getCapstanHit(x, y) {
-    const cap = game.capstan;
-    const dx = x - cap.x;
-    const dy = y - cap.y;
-    const dist = Math.hypot(dx, dy);
-    if (dist > CAPSTAN_CONFIG.hitRadius) return 0;
-    return dx < 0 ? -1 : 1;
+    const leftDist = Math.hypot(x - game.leftCapstan.x, y - game.leftCapstan.y);
+    if (leftDist <= CAPSTAN_CONFIG.hitRadius) return -1;
+    const rightDist = Math.hypot(x - game.rightCapstan.x, y - game.rightCapstan.y);
+    if (rightDist <= CAPSTAN_CONFIG.hitRadius) return 1;
+    return 0;
   }
 
   function clearInput() {
     keysDown.clear();
     pointer.overCapstan = false;
-    game.capstan.hoverSide = 0;
+    game.leftCapstan.hover = false;
+    game.rightCapstan.hover = false;
     menuUi.hoverBadge = "";
     menuUi.hoverStart = false;
     menuUi.pressStart = false;
@@ -656,23 +682,21 @@
   }
 
   function triggerCapstanClick(side, clickX, clickY) {
-    const cap = game.capstan;
-    cap.clicks += 1;
-    cap.lastDirection = side;
-    cap.angularVelocity = Math.max(
+    const node = getCapstanNode(side);
+    node.clicks += 1;
+    node.flash = 1;
+    node.tension = Math.min(1, node.tension + 0.45);
+    node.pawlBounce = 1;
+    // Left winds CCW (-), right winds CW (+)
+    node.angularVelocity = Math.max(
       -CAPSTAN_CONFIG.maxSpeed,
       Math.min(
         CAPSTAN_CONFIG.maxSpeed,
-        cap.angularVelocity + side * CAPSTAN_CONFIG.clickImpulse
+        node.angularVelocity + side * CAPSTAN_CONFIG.clickImpulse
       )
     );
-    if (side < 0) {
-      cap.flashLeft = 1;
-    } else {
-      cap.flashRight = 1;
-    }
 
-    cap.ripples.push({
+    game.ripples.push({
       x: clickX,
       y: clickY,
       radius: 8,
@@ -776,7 +800,8 @@
     if (currentState === STATES.MENU && coords.inside) {
       menuUi.hoverBadge = getMenuBadgeHit(coords.x, coords.y);
       menuUi.hoverStart = pointInRect(coords.x, coords.y, MENU_LAYOUT.startBtn);
-      game.capstan.hoverSide = 0;
+      game.leftCapstan.hover = false;
+      game.rightCapstan.hover = false;
       pointer.overCapstan = false;
       canvas.style.cursor =
         menuUi.hoverBadge || menuUi.hoverStart ? "pointer" : "default";
@@ -789,11 +814,13 @@
 
     if (currentState === STATES.PLAYING && coords.inside) {
       const side = getCapstanHit(coords.x, coords.y);
-      game.capstan.hoverSide = side;
+      game.leftCapstan.hover = side < 0;
+      game.rightCapstan.hover = side > 0;
       pointer.overCapstan = side !== 0;
       canvas.style.cursor = side !== 0 ? "pointer" : "default";
     } else {
-      game.capstan.hoverSide = 0;
+      game.leftCapstan.hover = false;
+      game.rightCapstan.hover = false;
       pointer.overCapstan = false;
       canvas.style.cursor =
         (currentState === STATES.WIN || currentState === STATES.LOSE) &&
@@ -806,7 +833,8 @@
   canvas.addEventListener("mouseleave", () => {
     pointer.inside = false;
     pointer.overCapstan = false;
-    game.capstan.hoverSide = 0;
+    game.leftCapstan.hover = false;
+    game.rightCapstan.hover = false;
     menuUi.hoverBadge = "";
     menuUi.hoverStart = false;
     menuUi.pressStart = false;
@@ -862,6 +890,42 @@
     }
   });
 
+  function updateCapstanNode(node, activeHeld, dt) {
+    const prevAngle = node.angle;
+
+    if (activeHeld) {
+      node.angularVelocity += node.side * CAPSTAN_CONFIG.keyAccel * dt;
+      node.angularVelocity = Math.max(
+        -CAPSTAN_CONFIG.maxSpeed,
+        Math.min(CAPSTAN_CONFIG.maxSpeed, node.angularVelocity)
+      );
+      node.tension = Math.min(1, node.tension + dt * 2.2);
+    } else {
+      const decay = Math.exp(-CAPSTAN_CONFIG.damping * dt);
+      node.angularVelocity *= decay;
+      if (Math.abs(node.angularVelocity) < 0.01) {
+        node.angularVelocity = 0;
+      }
+      node.tension = Math.max(0.2, node.tension - dt * 0.9);
+    }
+
+    node.angle += node.angularVelocity * dt;
+    // Advance chain link animation proportional to drum rotation
+    const deltaAngle = node.angle - prevAngle;
+    node.chainOffset += deltaAngle * CAPSTAN_CONFIG.drumRadius * 0.95;
+
+    // Trigger subtle ratchet pawl bounce as each tooth crosses top-dead-center
+    const toothStep = (Math.PI * 2) / CAPSTAN_CONFIG.ratchetTeeth;
+    const prevTooth = Math.floor(prevAngle / toothStep);
+    const currTooth = Math.floor(node.angle / toothStep);
+    if (prevTooth !== currTooth) {
+      node.pawlBounce = 1;
+    }
+
+    node.pawlBounce = Math.max(0, node.pawlBounce - dt * 10);
+    node.flash = Math.max(0, node.flash - dt * 3.8);
+  }
+
   function fixedUpdate(dt) {
     bgTime += dt;
     game.stateElapsed += dt;
@@ -875,35 +939,21 @@
       game.elapsed += dt;
       game.timeLeft = Math.max(0, game.timeLeft - dt);
 
-      const cap = game.capstan;
-      const moveDir = (isRightHeld() ? 1 : 0) - (isLeftHeld() ? 1 : 0);
+      updateCapstanNode(game.leftCapstan, isLeftHeld(), dt);
+      updateCapstanNode(game.rightCapstan, isRightHeld(), dt);
 
-      if (moveDir !== 0) {
-        cap.lastDirection = moveDir;
-        cap.angularVelocity += moveDir * CAPSTAN_CONFIG.keyAccel * dt;
-        cap.angularVelocity = Math.max(
-          -CAPSTAN_CONFIG.maxSpeed,
-          Math.min(CAPSTAN_CONFIG.maxSpeed, cap.angularVelocity)
-        );
-      } else {
-        // Exponential damping when no directional key is held
-        const decay = Math.exp(-CAPSTAN_CONFIG.damping * dt);
-        cap.angularVelocity *= decay;
-        if (Math.abs(cap.angularVelocity) < 0.01) {
-          cap.angularVelocity = 0;
-        }
-      }
+      // Shift the central channel anchor block toward whichever side has higher tension
+      const targetShift =
+        (game.rightCapstan.tension - game.leftCapstan.tension) *
+        CHANNEL_LAYOUT.maxShift;
+      game.channelOffset += (targetShift - game.channelOffset) * Math.min(1, dt * 6);
 
-      cap.angle += cap.angularVelocity * dt;
-      cap.flashLeft = Math.max(0, cap.flashLeft - dt * 4);
-      cap.flashRight = Math.max(0, cap.flashRight - dt * 4);
-
-      for (let i = cap.ripples.length - 1; i >= 0; i--) {
-        const ripple = cap.ripples[i];
+      for (let i = game.ripples.length - 1; i >= 0; i--) {
+        const ripple = game.ripples[i];
         ripple.radius += 110 * dt;
         ripple.alpha -= 2.4 * dt;
         if (ripple.alpha <= 0) {
-          cap.ripples.splice(i, 1);
+          game.ripples.splice(i, 1);
         }
       }
 
@@ -965,9 +1015,9 @@
     ctx.fillText(`${currentFps} FPS (60 Hz step)`, WIDTH - 32, 28);
 
     if (currentState === STATES.PLAYING) {
-      const cap = game.capstan;
-      const angleDeg = Math.round(((cap.angle * 180) / Math.PI) % 360);
-      const normDeg = ((angleDeg % 360) + 360) % 360;
+      const leftDeg = (((Math.round((game.leftCapstan.angle * 180) / Math.PI) % 360) + 360) % 360);
+      const rightDeg = (((Math.round((game.rightCapstan.angle * 180) / Math.PI) % 360) + 360) % 360);
+      const totalClicks = game.leftCapstan.clicks + game.rightCapstan.clicks;
 
       ctx.textAlign = "left";
       ctx.fillStyle = PALETTE.textLight;
@@ -976,10 +1026,14 @@
       ctx.textAlign = "right";
       ctx.fillText(`TIME: ${game.timeLeft.toFixed(1)}s`, WIDTH - 32, 50);
 
-      // Capstan angle & click diagnostics
+      // Left / right capstan diagnostics
       ctx.textAlign = "left";
       ctx.fillStyle = PALETTE.textMuted;
-      ctx.fillText(`ANGLE: ${normDeg}°   |   CLICKS: ${cap.clicks}`, 32, HEIGHT - 38);
+      ctx.fillText(
+        `L: ${leftDeg}° (${game.leftCapstan.clicks})   |   R: ${rightDeg}° (${game.rightCapstan.clicks})   |   TOTAL: ${totalClicks}`,
+        32,
+        HEIGHT - 38
+      );
 
       // Mapped canvas pointer coordinates
       ctx.textAlign = "right";
@@ -1321,179 +1375,525 @@
     ctx.restore();
   }
 
-  function drawCapstan() {
-    const cap = game.capstan;
-    const { x, y } = cap;
-    const r = CAPSTAN_CONFIG.radius;
+  function drawAnchorPoint(x, y, tension) {
+    ctx.save();
+    ctx.translate(x, y);
+
+    // Iron mounting plate
+    ctx.fillStyle = "#1c2123";
+    ctx.strokeStyle = "rgba(202, 164, 92, 0.45)";
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.roundRect(-9, -15, 18, 30, 4);
+    ctx.fill();
+    ctx.stroke();
+
+    // Mounting bolts
+    ctx.fillStyle = PALETTE.brassBright;
+    ctx.beginPath();
+    ctx.arc(0, -9, 2, 0, Math.PI * 2);
+    ctx.arc(0, 9, 2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Brass fairlead anchor ring
+    ctx.beginPath();
+    ctx.arc(0, 0, 7, 0, Math.PI * 2);
+    ctx.fillStyle = PALETTE.panelDark;
+    ctx.fill();
+    ctx.strokeStyle = tension > 0.55 ? PALETTE.tealBright : PALETTE.brassBright;
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function drawAnchorChain(x1, y1, x2, y2, offset, tension) {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 4) return;
+
+    const sag = (1 - tension) * 14;
+    const spacing = CAPSTAN_CONFIG.chainLinkSpacing;
+    const normalizedOffset = ((offset % spacing) + spacing) % spacing;
+    const linkCount = Math.ceil(dist / spacing) + 1;
+
+    ctx.save();
+
+    // Subtle chain shadow cast onto the attic wall
+    ctx.strokeStyle = "rgba(5, 3, 2, 0.45)";
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1 + 4);
+    ctx.quadraticCurveTo((x1 + x2) / 2, (y1 + y2) / 2 + sag + 6, x2, y2 + 4);
+    ctx.stroke();
+
+    // Alternating flat & edge-on oval metallic links animated along the chain curve
+    for (let i = -1; i <= linkCount; i++) {
+      const distAlong = i * spacing + normalizedOffset;
+      const t = distAlong / dist;
+      if (t < 0 || t > 1) continue;
+
+      // Quadratic Bezier point
+      const mt = 1 - t;
+      const mx = (x1 + x2) / 2;
+      const my = (y1 + y2) / 2 + sag;
+      const px = mt * mt * x1 + 2 * mt * t * mx + t * t * x2;
+      const py = mt * mt * y1 + 2 * mt * t * my + t * t * y2;
+
+      // Tangent angle
+      const tx = 2 * mt * (mx - x1) + 2 * t * (x2 - mx);
+      const ty = 2 * mt * (my - y1) + 2 * t * (y2 - my);
+      const angle = Math.atan2(ty, tx);
+
+      const isFlatLink = (i + Math.floor(offset / spacing)) % 2 === 0;
+
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(angle);
+
+      if (isFlatLink) {
+        ctx.fillStyle = PALETTE.panelDark;
+        ctx.strokeStyle = tension > 0.65 ? "#d8bd80" : PALETTE.brassMid;
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.roundRect(-7, -4.5, 14, 9, 4.5);
+        ctx.stroke();
+
+        // Top metallic specular glint
+        ctx.strokeStyle =
+          tension > 0.65 ? "rgba(92, 230, 224, 0.5)" : PALETTE.brassHighlight;
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.moveTo(-4, -3.5);
+        ctx.lineTo(4, -3.5);
+        ctx.stroke();
+      } else {
+        // Edge-on connecting link
+        ctx.fillStyle = PALETTE.brassBright;
+        ctx.strokeStyle = PALETTE.brassDeep;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(-5.5, -2.2, 11, 4.4, 2.2);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  function drawChannel() {
+    const ch = CHANNEL_LAYOUT;
+    const carriageX = ch.cx + game.channelOffset;
+    const carriageY = ch.anchorY;
+    const carriageW = 54;
+    const carriageH = 44;
+
+    ctx.save();
+
+    // Outer carved channel housing shadow
+    ctx.fillStyle = "rgba(5, 3, 2, 0.55)";
+    ctx.beginPath();
+    ctx.roundRect(ch.x - 10, ch.y - 4, ch.w + 20, ch.h + 12, 8);
+    ctx.fill();
+
+    // Outer stone/wood channel frame
+    ctx.fillStyle = "#1d1a18";
+    ctx.strokeStyle = "rgba(202, 164, 92, 0.35)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(ch.x - 8, ch.y, ch.w + 16, ch.h, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    // Recessed inner channel trough
+    const troughGrad = ctx.createLinearGradient(ch.x, ch.y, ch.x + ch.w, ch.y);
+    troughGrad.addColorStop(0, "#0b1012");
+    troughGrad.addColorStop(0.5, "#152024");
+    troughGrad.addColorStop(1, "#0b1012");
+    ctx.fillStyle = troughGrad;
+    ctx.beginPath();
+    ctx.roundRect(ch.x, ch.y + 6, ch.w, ch.h - 12, 5);
+    ctx.fill();
+
+    // Subtle inlaid marimba-style horizontal soundbar ribs inside the channel
+    const ribCount = 7;
+    const ribSpacing = (ch.h - 36) / (ribCount - 1);
+    for (let i = 0; i < ribCount; i++) {
+      const ry = ch.y + 18 + i * ribSpacing;
+      ctx.fillStyle = "rgba(45, 179, 176, 0.12)";
+      ctx.fillRect(ch.x + 14, ry - 2, ch.w - 28, 4);
+      ctx.strokeStyle = "rgba(92, 230, 224, 0.18)";
+      ctx.lineWidth = 0.75;
+      ctx.strokeRect(ch.x + 14, ry - 2, ch.w - 28, 4);
+    }
+
+    // Center vertical brass guide track
+    ctx.fillStyle = "rgba(202, 164, 92, 0.25)";
+    ctx.fillRect(ch.cx - 2, ch.y + 12, 4, ch.h - 24);
+
+    // Left and right inner brass rail edges
+    ctx.strokeStyle = "rgba(202, 164, 92, 0.45)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(ch.x + 4, ch.y + 8);
+    ctx.lineTo(ch.x + 4, ch.y + ch.h - 8);
+    ctx.moveTo(ch.x + ch.w - 4, ch.y + 8);
+    ctx.lineTo(ch.x + ch.w - 4, ch.y + ch.h - 8);
+    ctx.stroke();
+
+    // Horizontal steel guide rod supporting the sliding anchor carriage
+    ctx.fillStyle = "#3a4549";
+    ctx.fillRect(ch.x + 6, carriageY - 4, ch.w - 12, 8);
+    ctx.fillStyle = "rgba(215, 228, 228, 0.25)";
+    ctx.fillRect(ch.x + 6, carriageY - 4, ch.w - 12, 2);
+
+    // Channel label etched on top header bar
+    ctx.font = '700 10px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = PALETTE.brassBright;
+    ctx.fillText("RESONANCE CHANNEL", ch.cx, ch.y - 12);
+
+    // Sliding central anchor carriage
+    ctx.save();
+    ctx.translate(carriageX, carriageY);
+
+    ctx.fillStyle = "rgba(4, 3, 2, 0.55)";
+    ctx.beginPath();
+    ctx.roundRect(-carriageW / 2 + 2, -carriageH / 2 + 4, carriageW, carriageH, 6);
+    ctx.fill();
+
+    const carGrad = ctx.createLinearGradient(0, -carriageH / 2, 0, carriageH / 2);
+    carGrad.addColorStop(0, "#314245");
+    carGrad.addColorStop(0.5, "#1f2a2d");
+    carGrad.addColorStop(1, "#141b1d");
+    ctx.fillStyle = carGrad;
+    ctx.strokeStyle = PALETTE.tealBright;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.roundRect(-carriageW / 2, -carriageH / 2, carriageW, carriageH, 6);
+    ctx.fill();
+    ctx.stroke();
+
+    // Center teal indicator crystal
+    ctx.beginPath();
+    ctx.arc(0, 0, 7, 0, Math.PI * 2);
+    ctx.fillStyle = PALETTE.tealMain;
+    ctx.fill();
+    ctx.strokeStyle = PALETTE.tealBright;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    ctx.restore();
+    ctx.restore();
+  }
+
+  function drawCapstanNode(node, isHeld, labelText) {
+    const { x, y, angle, side, hover, flash, tension, pawlBounce } = node;
+    const outerR = CAPSTAN_CONFIG.radius;
+    const drumR = CAPSTAN_CONFIG.drumRadius;
     const hitR = CAPSTAN_CONFIG.hitRadius;
 
     ctx.save();
 
-    // Subtle left/right interactive zone arcs when hovering or clicking
-    if (cap.hoverSide < 0 || cap.flashLeft > 0 || isLeftHeld()) {
+    // Fixed iron mounting baseplate behind the capstan drum
+    ctx.fillStyle = "rgba(6, 4, 3, 0.52)";
+    ctx.beginPath();
+    ctx.arc(x, y + 6, outerR + 14, 0, Math.PI * 2);
+    ctx.fill();
+
+    const plateGrad = ctx.createRadialGradient(x - 16, y - 16, 10, x, y, outerR + 12);
+    plateGrad.addColorStop(0, "#2f3335");
+    plateGrad.addColorStop(1, "#171a1c");
+    ctx.fillStyle = plateGrad;
+    ctx.strokeStyle = "rgba(202, 164, 92, 0.35)";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(x, y, outerR + 12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // 4 bolted brass rivets on the stationary baseplate
+    for (let b = 0; b < 4; b++) {
+      const ba = b * (Math.PI / 2) + Math.PI / 4;
+      const bx = x + Math.cos(ba) * (outerR + 4);
+      const by = y + Math.sin(ba) * (outerR + 4);
       ctx.beginPath();
-      ctx.arc(x, y, hitR, Math.PI * 0.5, Math.PI * 1.5);
-      ctx.strokeStyle = `rgba(92, 230, 224, ${Math.min(
-        0.75,
-        0.22 + cap.flashLeft * 0.45 + (isLeftHeld() ? 0.25 : 0)
-      )})`;
-      ctx.lineWidth = 3;
-      ctx.stroke();
-    }
-    if (cap.hoverSide > 0 || cap.flashRight > 0 || isRightHeld()) {
-      ctx.beginPath();
-      ctx.arc(x, y, hitR, -Math.PI * 0.5, Math.PI * 0.5);
-      ctx.strokeStyle = `rgba(92, 230, 224, ${Math.min(
-        0.75,
-        0.22 + cap.flashRight * 0.45 + (isRightHeld() ? 0.25 : 0)
-      )})`;
-      ctx.lineWidth = 3;
+      ctx.arc(bx, by, 3, 0, Math.PI * 2);
+      ctx.fillStyle = PALETTE.brassBright;
+      ctx.fill();
+      ctx.strokeStyle = PALETTE.brassDeep;
+      ctx.lineWidth = 1;
       ctx.stroke();
     }
 
-    // Outer dashed hit-ring guide
+    // Subtle tension gauge arc around the hit ring
+    const gaugeStart = side < 0 ? Math.PI * 0.7 : -Math.PI * 0.3;
+    const gaugeSpan = Math.PI * 0.6 * tension;
+    ctx.beginPath();
+    ctx.arc(x, y, hitR + 6, gaugeStart, gaugeStart + Math.PI * 0.6);
+    ctx.strokeStyle = "rgba(92, 230, 224, 0.14)";
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x, y, hitR + 6, gaugeStart, gaugeStart + gaugeSpan);
+    ctx.strokeStyle = tension > 0.7 ? PALETTE.brassBright : PALETTE.tealBright;
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    // Interactive hover / active glow ring
     ctx.beginPath();
     ctx.setLineDash([5, 6]);
     ctx.arc(x, y, hitR, 0, Math.PI * 2);
-    ctx.strokeStyle = "rgba(92, 230, 224, 0.2)";
-    ctx.lineWidth = 1.25;
+    ctx.strokeStyle =
+      hover || isHeld || flash > 0
+        ? `rgba(92, 230, 224, ${Math.min(0.85, 0.38 + flash * 0.45 + (isHeld ? 0.25 : 0))})`
+        : "rgba(92, 230, 224, 0.2)";
+    ctx.lineWidth = hover || isHeld || flash > 0 ? 2.2 : 1.25;
     ctx.stroke();
     ctx.setLineDash([]);
 
-    // Rotating capstan assembly
+    // Rotating ratchet wheel + wooden winding drum + spoked handles
     ctx.save();
     ctx.translate(x, y);
-    ctx.rotate(cap.angle);
+    ctx.rotate(angle);
 
-    // Shadow under capstan drum
+    // Outer toothed ratchet ring
+    const teeth = CAPSTAN_CONFIG.ratchetTeeth;
+    const step = (Math.PI * 2) / teeth;
     ctx.beginPath();
-    ctx.arc(0, 4, r + 6, 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(6, 4, 3, 0.5)";
+    for (let i = 0; i < teeth; i++) {
+      const a0 = i * step;
+      const a1 = a0 + step * 0.35;
+      const a2 = a0 + step * 0.65;
+      const rIn = outerR - 5;
+      const rOut = outerR + 3;
+      if (i === 0) {
+        ctx.moveTo(Math.cos(a0) * rIn, Math.sin(a0) * rIn);
+      } else {
+        ctx.lineTo(Math.cos(a0) * rIn, Math.sin(a0) * rIn);
+      }
+      ctx.lineTo(Math.cos(a1) * rOut, Math.sin(a1) * rOut);
+      ctx.lineTo(Math.cos(a2) * rIn, Math.sin(a2) * rIn);
+    }
+    ctx.closePath();
+    ctx.fillStyle = "#5c4422";
     ctx.fill();
+    ctx.strokeStyle = PALETTE.brassBright;
+    ctx.lineWidth = 1;
+    ctx.stroke();
 
-    // Spokes with rounded handles extending out to hitRadius
+    // 6 spoked capstan handles
     for (let i = 0; i < CAPSTAN_CONFIG.spokeCount; i++) {
       const a = (i * Math.PI * 2) / CAPSTAN_CONFIG.spokeCount;
       ctx.save();
       ctx.rotate(a);
 
-      // Spoke bar
-      const barGrad = ctx.createLinearGradient(0, -6, 0, 6);
+      const barGrad = ctx.createLinearGradient(0, -5, 0, 5);
       barGrad.addColorStop(0, PALETTE.beamWarm);
       barGrad.addColorStop(0.5, PALETTE.beamMid);
       barGrad.addColorStop(1, PALETTE.beamDark);
       ctx.fillStyle = barGrad;
-      ctx.fillRect(14, -5, hitR - 26, 10);
-      ctx.strokeStyle = "rgba(232, 184, 128, 0.25)";
+      ctx.fillRect(14, -4.5, hitR - 26, 9);
+      ctx.strokeStyle = "rgba(232, 184, 128, 0.28)";
       ctx.lineWidth = 1;
-      ctx.strokeRect(14, -5, hitR - 26, 10);
+      ctx.strokeRect(14, -4.5, hitR - 26, 9);
 
       // Brass/teal knob grip
       ctx.beginPath();
-      ctx.arc(hitR - 10, 0, 9, 0, Math.PI * 2);
+      ctx.arc(hitR - 10, 0, 8, 0, Math.PI * 2);
       ctx.fillStyle = i % 2 === 0 ? PALETTE.tealMain : PALETTE.brassMid;
       ctx.fill();
       ctx.strokeStyle = i % 2 === 0 ? PALETTE.tealBright : PALETTE.brassBright;
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 1.4;
       ctx.stroke();
 
       ctx.restore();
     }
 
-    // Outer wooden drum rim
-    const drumGrad = ctx.createRadialGradient(-r * 0.25, -r * 0.25, 12, 0, 0, r);
-    drumGrad.addColorStop(0, "#5c3b24");
-    drumGrad.addColorStop(0.6, "#3a2416");
-    drumGrad.addColorStop(1, "#1e130c");
+    // Inner grooved wooden winding drum
+    const drumGrad = ctx.createRadialGradient(-drumR * 0.25, -drumR * 0.25, 8, 0, 0, drumR);
+    drumGrad.addColorStop(0, "#634027");
+    drumGrad.addColorStop(0.65, "#3b2517");
+    drumGrad.addColorStop(1, "#1e120b");
     ctx.beginPath();
-    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.arc(0, 0, drumR, 0, Math.PI * 2);
     ctx.fillStyle = drumGrad;
     ctx.fill();
     ctx.strokeStyle = PALETTE.brassMid;
-    ctx.lineWidth = 3;
+    ctx.lineWidth = 2.5;
     ctx.stroke();
 
-    // Inner teal inlay ring
+    // Subtle concentric drum coil grooves
+    ctx.strokeStyle = "rgba(18, 10, 6, 0.45)";
+    ctx.lineWidth = 1.2;
     ctx.beginPath();
-    ctx.arc(0, 0, r * 0.68, 0, Math.PI * 2);
-    ctx.strokeStyle = "rgba(92, 230, 224, 0.5)";
-    ctx.lineWidth = 2;
+    ctx.arc(0, 0, drumR * 0.82, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, drumR * 0.64, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Directional index notch so rotation is unmistakably readable
+    // Directional teal index notch
     ctx.fillStyle = PALETTE.tealBright;
     ctx.beginPath();
-    ctx.moveTo(0, -r + 6);
-    ctx.lineTo(-7, -r + 20);
-    ctx.lineTo(7, -r + 20);
+    ctx.moveTo(0, -drumR + 5);
+    ctx.lineTo(-6, -drumR + 17);
+    ctx.lineTo(6, -drumR + 17);
     ctx.closePath();
     ctx.fill();
 
-    // Brass center hub
-    const hubGrad = ctx.createRadialGradient(-6, -6, 2, 0, 0, 24);
+    // Bolted brass center hub
+    const hubGrad = ctx.createRadialGradient(-5, -5, 2, 0, 0, 20);
     hubGrad.addColorStop(0, PALETTE.brassBright);
     hubGrad.addColorStop(0.7, PALETTE.brassMid);
     hubGrad.addColorStop(1, PALETTE.brassDeep);
     ctx.beginPath();
-    ctx.arc(0, 0, 24, 0, Math.PI * 2);
+    ctx.arc(0, 0, 20, 0, Math.PI * 2);
     ctx.fillStyle = hubGrad;
     ctx.fill();
     ctx.strokeStyle = PALETTE.brassHighlight;
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 1.4;
     ctx.stroke();
+
+    // Hub bolts
+    for (let h = 0; h < 6; h++) {
+      const ha = (h * Math.PI * 2) / 6;
+      ctx.beginPath();
+      ctx.arc(Math.cos(ha) * 13, Math.sin(ha) * 13, 1.8, 0, Math.PI * 2);
+      ctx.fillStyle = PALETTE.brassDeep;
+      ctx.fill();
+    }
 
     // Center axle pin
     ctx.beginPath();
-    ctx.arc(0, 0, 7, 0, Math.PI * 2);
+    ctx.arc(0, 0, 6, 0, Math.PI * 2);
     ctx.fillStyle = PALETTE.panelDark;
     ctx.fill();
 
     ctx.restore();
 
-    // Click coordinate ripples (drawn at exact mapped canvas coordinates)
-    for (const ripple of cap.ripples) {
+    // Fixed mechanical ratchet pawl mounted at top of drum (kicks on each tooth)
+    ctx.save();
+    ctx.translate(x, y - outerR - 8);
+    ctx.rotate(side * (-0.18 - pawlBounce * 0.2));
+    ctx.fillStyle = "#2b3033";
+    ctx.strokeStyle = PALETTE.brassBright;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(-6, -4);
+    ctx.lineTo(6, -4);
+    ctx.lineTo(side * -2, 12);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, 2.5, 0, Math.PI * 2);
+    ctx.fillStyle = PALETTE.brassBright;
+    ctx.fill();
+    ctx.restore();
+
+    // Node label below capstan
+    ctx.font = '600 12px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = isHeld || hover ? PALETTE.tealBright : PALETTE.textMuted;
+    ctx.fillText(labelText, x, y + hitR + 24);
+
+    ctx.restore();
+  }
+
+  function renderPlaying() {
+    const ch = CHANNEL_LAYOUT;
+    const leftNode = game.leftCapstan;
+    const rightNode = game.rightCapstan;
+    const carriageX = ch.cx + game.channelOffset;
+
+    // 1. Central recessed channel & sliding tension carriage
+    drawChannel();
+
+    // 2. Animated anchor chains from each capstan drum tangent -> channel wall anchor -> carriage anchor
+    const leftAnchorX = ch.x;
+    const rightAnchorX = ch.x + ch.w;
+    const chainY = ch.anchorY;
+
+    drawAnchorChain(
+      leftNode.x + CAPSTAN_CONFIG.drumRadius - 6,
+      leftNode.y,
+      leftAnchorX,
+      chainY,
+      leftNode.chainOffset,
+      leftNode.tension
+    );
+    drawAnchorChain(
+      leftAnchorX,
+      chainY,
+      carriageX - 27,
+      chainY,
+      leftNode.chainOffset,
+      leftNode.tension
+    );
+
+    drawAnchorChain(
+      rightAnchorX,
+      chainY,
+      rightNode.x - CAPSTAN_CONFIG.drumRadius + 6,
+      rightNode.y,
+      rightNode.chainOffset,
+      rightNode.tension
+    );
+    drawAnchorChain(
+      carriageX + 27,
+      chainY,
+      rightAnchorX,
+      chainY,
+      rightNode.chainOffset,
+      rightNode.tension
+    );
+
+    // 3. Channel wall fairlead anchor points & carriage anchor eyes
+    drawAnchorPoint(leftAnchorX, chainY, leftNode.tension);
+    drawAnchorPoint(rightAnchorX, chainY, rightNode.tension);
+
+    // 4. Interactive left and right capstan nodes
+    drawCapstanNode(leftNode, isLeftHeld(), "⟲ LEFT  (A / ←  or Click)");
+    drawCapstanNode(rightNode, isRightHeld(), "(Click or  D / →)  RIGHT ⟳");
+
+    // 5. Click coordinate ripples (exact mapped canvas coordinates)
+    ctx.save();
+    for (const ripple of game.ripples) {
       ctx.beginPath();
       ctx.arc(ripple.x, ripple.y, ripple.radius, 0, Math.PI * 2);
       ctx.strokeStyle = `rgba(92, 230, 224, ${Math.max(0, ripple.alpha)})`;
       ctx.lineWidth = 2;
       ctx.stroke();
     }
-
     ctx.restore();
-  }
 
-  function renderPlaying() {
-    drawCapstan();
-
+    // 6. Timer progress bar above the channel & bottom legend
     ctx.save();
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
 
-    // Subtle timer progress bar above the capstan
     const barW = 280;
     const barH = 6;
     const barX = (WIDTH - barW) / 2;
-    const barY = 212;
+    const barY = 178;
     const progress = 1 - game.timeLeft / game.maxTime;
 
-    ctx.fillStyle = "rgba(45, 179, 176, 0.16)";
+    ctx.fillStyle = "rgba(45, 179, 176, 0.18)";
     ctx.fillRect(barX, barY, barW, barH);
     ctx.fillStyle = PALETTE.tealMain;
     ctx.fillRect(barX, barY, barW * progress, barH);
 
-    // Side hints for CCW / CW
-    ctx.font = '600 13px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
-    ctx.fillStyle = isLeftHeld() ? PALETTE.tealBright : PALETTE.textMuted;
-    ctx.fillText("⟲ A / ←  (Click Left)", CAPSTAN_CONFIG.x - 196, CAPSTAN_CONFIG.y);
-
-    ctx.fillStyle = isRightHeld() ? PALETTE.tealBright : PALETTE.textMuted;
-    ctx.fillText("(Click Right)  D / → ⟳", CAPSTAN_CONFIG.x + 196, CAPSTAN_CONFIG.y);
-
-    // Bottom control legend
     ctx.font = '400 13px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
     ctx.fillStyle = PALETTE.textMuted;
     ctx.fillText(
-      "A / D or ← / →: Turn   |   Click Capstan: Pulse (+5)   |   R: Instant Restart   |   W/L: Win/Lose   |   ESC/M: Menu",
+      "A / D or ← / →: Turn Nodes   |   Click Left/Right Capstan: Pulse (+5)   |   R: Restart   |   ESC/M: Menu",
       WIDTH / 2,
       516
     );
