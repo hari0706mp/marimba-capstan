@@ -468,13 +468,82 @@
     clickImpulse: 2.6,
   });
 
-  function createInitialState() {
-    return {
-      score: 0,
+  const MODES = Object.freeze({
+    ARCADE: Object.freeze({
+      id: "ARCADE",
+      label: "ARCADE",
+      timeLeft: 60,
       targetScore: 100,
+      accent: "#5ce6e0",
+      bg: "rgba(45, 179, 176, 0.24)",
+      desc: "60s Timer  •  Target 100",
+    }),
+    HARD: Object.freeze({
+      id: "HARD",
+      label: "HARD",
+      timeLeft: 35,
+      targetScore: 150,
+      accent: "#e8a85c",
+      bg: "rgba(232, 168, 92, 0.24)",
+      desc: "35s Timer  •  Target 150",
+    }),
+  });
+
+  const MENU_LAYOUT = Object.freeze({
+    panel: { x: 160, y: 84, w: 640, h: 432 },
+    badge: { x: 344, y: 258, w: 272, h: 40 },
+    startBtn: { x: 350, y: 408, w: 260, h: 54 },
+  });
+
+  // Gentle drifting dust motes in the warm attic lantern glow
+  const DUST_MOTES = Array.from({ length: 18 }, (_, i) => ({
+    x: ((i * 197 + 80) % (WIDTH - 120)) + 60,
+    y: ((i * 131 + 40) % (HEIGHT - 100)) + 50,
+    r: 1.2 + (i % 3) * 0.7,
+    speedY: 5 + (i % 4) * 2.5,
+    driftAmp: 12 + (i % 5) * 4,
+    driftFreq: 0.35 + (i % 4) * 0.12,
+    phase: i * 1.13,
+    alpha: 0.16 + (i % 4) * 0.06,
+  }));
+
+  let selectedMode = MODES.ARCADE.id;
+  const menuUi = {
+    hoverBadge: "", // "", "ARCADE", "HARD"
+    hoverStart: false,
+    pressStart: false,
+    modeSlider: 0, // smoothly eases 0 (ARCADE) -> 1 (HARD)
+  };
+
+  function getActiveMode() {
+    return MODES[selectedMode] || MODES.ARCADE;
+  }
+
+  function pointInRect(x, y, rect) {
+    return x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h;
+  }
+
+  function getMenuBadgeHit(x, y) {
+    const b = MENU_LAYOUT.badge;
+    if (!pointInRect(x, y, b)) return "";
+    return x < b.x + b.w / 2 ? MODES.ARCADE.id : MODES.HARD.id;
+  }
+
+  function setMode(modeId) {
+    if (!MODES[modeId]) return;
+    selectedMode = modeId;
+  }
+
+  function createInitialState() {
+    const mode = getActiveMode();
+    return {
+      mode: mode.id,
+      score: 0,
+      targetScore: mode.targetScore,
       elapsed: 0,
       stateElapsed: 0,
-      timeLeft: 60,
+      timeLeft: mode.timeLeft,
+      maxTime: mode.timeLeft,
       lastResult: "",
       pulse: 0,
       capstan: {
@@ -547,6 +616,9 @@
     keysDown.clear();
     pointer.overCapstan = false;
     game.capstan.hoverSide = 0;
+    menuUi.hoverBadge = "";
+    menuUi.hoverStart = false;
+    menuUi.pressStart = false;
     canvas.style.cursor = "default";
   }
 
@@ -645,6 +717,13 @@
     if (currentState === STATES.MENU) {
       if (code === "Enter" || code === "Space") {
         startNewGame();
+      } else if (code === "Digit1" || code === "KeyA" || code === "ArrowLeft") {
+        setMode(MODES.ARCADE.id);
+      } else if (code === "Digit2" || code === "KeyD" || code === "ArrowRight") {
+        setMode(MODES.HARD.id);
+      } else if (code === "Tab") {
+        event.preventDefault();
+        setMode(selectedMode === MODES.ARCADE.id ? MODES.HARD.id : MODES.ARCADE.id);
       }
       return;
     }
@@ -687,12 +766,26 @@
     }
   });
 
-  // Accurate mouse tracking for capstan hover states
+  // Accurate mouse tracking for menu UI and capstan hover states
   canvas.addEventListener("mousemove", (event) => {
     const coords = getCanvasCoords(event);
     pointer.x = coords.x;
     pointer.y = coords.y;
     pointer.inside = coords.inside;
+
+    if (currentState === STATES.MENU && coords.inside) {
+      menuUi.hoverBadge = getMenuBadgeHit(coords.x, coords.y);
+      menuUi.hoverStart = pointInRect(coords.x, coords.y, MENU_LAYOUT.startBtn);
+      game.capstan.hoverSide = 0;
+      pointer.overCapstan = false;
+      canvas.style.cursor =
+        menuUi.hoverBadge || menuUi.hoverStart ? "pointer" : "default";
+      return;
+    }
+
+    menuUi.hoverBadge = "";
+    menuUi.hoverStart = false;
+    menuUi.pressStart = false;
 
     if (currentState === STATES.PLAYING && coords.inside) {
       const side = getCapstanHit(coords.x, coords.y);
@@ -703,7 +796,10 @@
       game.capstan.hoverSide = 0;
       pointer.overCapstan = false;
       canvas.style.cursor =
-        currentState !== STATES.PLAYING && coords.inside ? "pointer" : "default";
+        (currentState === STATES.WIN || currentState === STATES.LOSE) &&
+        coords.inside
+          ? "pointer"
+          : "default";
     }
   });
 
@@ -711,10 +807,13 @@
     pointer.inside = false;
     pointer.overCapstan = false;
     game.capstan.hoverSide = 0;
+    menuUi.hoverBadge = "";
+    menuUi.hoverStart = false;
+    menuUi.pressStart = false;
     canvas.style.cursor = "default";
   });
 
-  // Accurate mouse click handling for starting/restarting and clicking the capstan
+  // Accurate mouse click handling for menu controls, capstan clicks, and win/lose retry
   canvas.addEventListener("mousedown", (event) => {
     if (event.button !== 0) return;
 
@@ -725,11 +824,19 @@
     pointer.y = coords.y;
     pointer.inside = true;
 
-    if (
-      currentState === STATES.MENU ||
-      currentState === STATES.WIN ||
-      currentState === STATES.LOSE
-    ) {
+    if (currentState === STATES.MENU) {
+      const badgeHit = getMenuBadgeHit(coords.x, coords.y);
+      if (badgeHit) {
+        setMode(badgeHit);
+        return;
+      }
+      if (pointInRect(coords.x, coords.y, MENU_LAYOUT.startBtn)) {
+        menuUi.pressStart = true;
+      }
+      return;
+    }
+
+    if (currentState === STATES.WIN || currentState === STATES.LOSE) {
       startNewGame();
       return;
     }
@@ -742,10 +849,27 @@
     }
   });
 
+  window.addEventListener("mouseup", (event) => {
+    if (event.button !== 0) return;
+    if (currentState === STATES.MENU && menuUi.pressStart) {
+      const coords = getCanvasCoords(event);
+      const releasedOnBtn =
+        coords.inside && pointInRect(coords.x, coords.y, MENU_LAYOUT.startBtn);
+      menuUi.pressStart = false;
+      if (releasedOnBtn) {
+        startNewGame();
+      }
+    }
+  });
+
   function fixedUpdate(dt) {
     bgTime += dt;
     game.stateElapsed += dt;
     game.pulse = 0.5 + 0.5 * Math.sin(game.stateElapsed * 2.4);
+
+    // Smoothly animate the ARCADE | HARD slider pill
+    const targetSlider = selectedMode === MODES.HARD.id ? 1 : 0;
+    menuUi.modeSlider += (targetSlider - menuUi.modeSlider) * Math.min(1, dt * 12);
 
     if (currentState === STATES.PLAYING) {
       game.elapsed += dt;
@@ -832,7 +956,8 @@
     // Top-left state badge
     ctx.textAlign = "left";
     ctx.fillStyle = PALETTE.tealBright;
-    ctx.fillText(`STATE: ${currentState}`, 32, 28);
+    const modeTag = currentState === STATES.PLAYING ? `  •  ${game.mode}` : "";
+    ctx.fillText(`STATE: ${currentState}${modeTag}`, 32, 28);
 
     // Top-right FPS readout
     ctx.textAlign = "right";
@@ -909,13 +1034,291 @@
     ctx.restore();
   }
 
+  function drawKeyChip(x, y, keyText, descText) {
+    ctx.save();
+    ctx.font = '700 11px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    const keyW = Math.max(28, ctx.measureText(keyText).width + 14);
+    const chipH = 22;
+
+    // Keycap body
+    ctx.fillStyle = "rgba(45, 179, 176, 0.14)";
+    ctx.strokeStyle = "rgba(92, 230, 224, 0.45)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(x, y - chipH / 2, keyW, chipH, 4);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = PALETTE.tealBright;
+    ctx.fillText(keyText, x + keyW / 2, y + 0.5);
+
+    // Label next to keycap
+    ctx.font = '500 12px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.textAlign = "left";
+    ctx.fillStyle = PALETTE.textLight;
+    ctx.fillText(descText, x + keyW + 8, y + 0.5);
+    const totalW = keyW + 8 + ctx.measureText(descText).width;
+
+    ctx.restore();
+    return totalW;
+  }
+
   function renderMenu() {
-    drawCenterPanel(
-      PALETTE.tealBright,
-      "MARIMBA CAPSTAN",
-      "60 FPS Fixed-Timestep Loop Ready",
-      "Press ENTER / SPACE or Click to Start"
+    const p = MENU_LAYOUT.panel;
+    const b = MENU_LAYOUT.badge;
+    const btn = MENU_LAYOUT.startBtn;
+    const activeMode = getActiveMode();
+
+    // Smooth entrance animation
+    const introT = Math.min(1, game.stateElapsed / 0.45);
+    const easeOut = 1 - Math.pow(1 - introT, 3);
+    const offsetY = (1 - easeOut) * 18;
+
+    ctx.save();
+
+    // Soft floating attic dust motes behind the menu plaque
+    for (const mote of DUST_MOTES) {
+      const my = ((mote.y - bgTime * mote.speedY) % HEIGHT + HEIGHT) % HEIGHT;
+      const mx = mote.x + Math.sin(bgTime * mote.driftFreq + mote.phase) * mote.driftAmp;
+      ctx.beginPath();
+      ctx.arc(mx, my, mote.r, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(242, 210, 148, ${mote.alpha * (0.65 + 0.35 * Math.sin(bgTime + mote.phase))})`;
+      ctx.fill();
+    }
+
+    ctx.globalAlpha = easeOut;
+    ctx.translate(0, offsetY);
+
+    // Outer drop shadow
+    ctx.fillStyle = "rgba(5, 3, 2, 0.58)";
+    ctx.beginPath();
+    ctx.roundRect(p.x + 6, p.y + 10, p.w, p.h, 14);
+    ctx.fill();
+
+    // Main carved dark stone & warm walnut menu panel
+    const panelGrad = ctx.createLinearGradient(p.x, p.y, p.x, p.y + p.h);
+    panelGrad.addColorStop(0, "rgba(26, 32, 34, 0.93)");
+    panelGrad.addColorStop(0.55, "rgba(20, 24, 26, 0.94)");
+    panelGrad.addColorStop(1, "rgba(18, 16, 15, 0.96)");
+    ctx.fillStyle = panelGrad;
+    ctx.beginPath();
+    ctx.roundRect(p.x, p.y, p.w, p.h, 12);
+    ctx.fill();
+
+    // Subtle animated teal border glow
+    ctx.strokeStyle = `rgba(92, 230, 224, ${0.32 + game.pulse * 0.22})`;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Inner brass pinstripe border
+    ctx.strokeStyle = "rgba(202, 164, 92, 0.28)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(p.x + 10, p.y + 10, p.w - 20, p.h - 20, 8);
+    ctx.stroke();
+
+    // Corner brass rivets
+    const rivets = [
+      [p.x + 22, p.y + 22],
+      [p.x + p.w - 22, p.y + 22],
+      [p.x + 22, p.y + p.h - 22],
+      [p.x + p.w - 22, p.y + p.h - 22],
+    ];
+    for (const [rx, ry] of rivets) {
+      ctx.beginPath();
+      ctx.arc(rx, ry, 3, 0, Math.PI * 2);
+      ctx.fillStyle = PALETTE.brassBright;
+      ctx.fill();
+      ctx.strokeStyle = PALETTE.brassDeep;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+
+    // Animated mini capstan emblem above the title
+    const emblemX = WIDTH / 2;
+    const emblemY = p.y + 52;
+    ctx.save();
+    ctx.translate(emblemX, emblemY);
+    ctx.rotate(bgTime * 0.45);
+    for (let i = 0; i < 6; i++) {
+      ctx.save();
+      ctx.rotate((i * Math.PI * 2) / 6);
+      ctx.fillStyle = i % 2 === 0 ? PALETTE.tealMain : PALETTE.brassMid;
+      ctx.fillRect(10, -2, 12, 4);
+      ctx.beginPath();
+      ctx.arc(23, 0, 3.2, 0, Math.PI * 2);
+      ctx.fillStyle = i % 2 === 0 ? PALETTE.tealBright : PALETTE.brassBright;
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.beginPath();
+    ctx.arc(0, 0, 12, 0, Math.PI * 2);
+    ctx.fillStyle = PALETTE.beamMid;
+    ctx.fill();
+    ctx.strokeStyle = PALETTE.brassBright;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, 4, 0, Math.PI * 2);
+    ctx.fillStyle = PALETTE.tealBright;
+    ctx.fill();
+    ctx.restore();
+
+    // Title: MARIMBA CAPSTAN with warm brass-to-teal sheen
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const titleGrad = ctx.createLinearGradient(WIDTH / 2 - 210, 0, WIDTH / 2 + 210, 0);
+    titleGrad.addColorStop(0, PALETTE.tealBright);
+    titleGrad.addColorStop(0.5, "#e6f5f2");
+    titleGrad.addColorStop(1, PALETTE.brassBright);
+
+    ctx.font = '800 44px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.fillStyle = "rgba(0, 0, 0, 0.5)";
+    ctx.fillText("MARIMBA CAPSTAN", WIDTH / 2, p.y + 118);
+    ctx.fillStyle = titleGrad;
+    ctx.fillText("MARIMBA CAPSTAN", WIDTH / 2, p.y + 115);
+
+    // Subtle divider under title
+    ctx.fillStyle = "rgba(92, 230, 224, 0.3)";
+    ctx.fillRect(WIDTH / 2 - 110, p.y + 150, 220, 1.5);
+
+    // Interactive ARCADE | HARD segmented badge
+    ctx.fillStyle = "rgba(10, 14, 16, 0.9)";
+    ctx.strokeStyle = "rgba(202, 164, 92, 0.35)";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(b.x, b.y, b.w, b.h, 20);
+    ctx.fill();
+    ctx.stroke();
+
+    // Sliding active mode pill
+    const halfW = b.w / 2;
+    const pillPad = 4;
+    const pillX = b.x + pillPad + menuUi.modeSlider * (halfW - pillPad);
+    const pillW = halfW - pillPad;
+    ctx.fillStyle = activeMode.bg;
+    ctx.strokeStyle = activeMode.accent;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(pillX, b.y + pillPad, pillW, b.h - pillPad * 2, 16);
+    ctx.fill();
+    ctx.stroke();
+
+    // Vertical separator glyph
+    ctx.font = '400 14px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.fillStyle = "rgba(215, 228, 228, 0.25)";
+    ctx.fillText("|", b.x + halfW, b.y + b.h / 2 + 0.5);
+
+    // ARCADE label
+    ctx.font = '700 13px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    const isArcade = selectedMode === MODES.ARCADE.id;
+    ctx.fillStyle = isArcade
+      ? MODES.ARCADE.accent
+      : menuUi.hoverBadge === MODES.ARCADE.id
+        ? PALETTE.textLight
+        : PALETTE.textMuted;
+    ctx.fillText("ARCADE", b.x + halfW * 0.5, b.y + b.h / 2 + 1);
+
+    // HARD label
+    const isHard = selectedMode === MODES.HARD.id;
+    ctx.fillStyle = isHard
+      ? MODES.HARD.accent
+      : menuUi.hoverBadge === MODES.HARD.id
+        ? PALETTE.textLight
+        : PALETTE.textMuted;
+    ctx.fillText("HARD", b.x + halfW * 1.5, b.y + b.h / 2 + 1);
+
+    // Active mode summary text
+    ctx.font = '500 12px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.fillStyle = activeMode.accent;
+    ctx.fillText(activeMode.desc, WIDTH / 2, b.y + b.h + 18);
+
+    // Control instructions tray
+    const trayX = p.x + 44;
+    const trayY = p.y + 258;
+    const trayW = p.w - 88;
+    const trayH = 48;
+    ctx.fillStyle = "rgba(12, 16, 18, 0.65)";
+    ctx.strokeStyle = "rgba(92, 230, 224, 0.14)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(trayX, trayY, trayW, trayH, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    const chipY = trayY + trayH / 2;
+    let cx = trayX + 20;
+    cx += drawKeyChip(cx, chipY, "A / D  ← / →", "Turn Capstan") + 22;
+    cx += drawKeyChip(cx, chipY, "CLICK", "Pulse Side") + 22;
+    drawKeyChip(cx, chipY, "R", "Instant Restart");
+
+    // Functional START GAME button
+    const btnLift = menuUi.pressStart ? 2 : menuUi.hoverStart ? -2 : 0;
+    const bx = btn.x;
+    const by = btn.y + btnLift;
+
+    ctx.save();
+    // Button glow shadow
+    if (menuUi.hoverStart) {
+      ctx.shadowColor = "rgba(92, 230, 224, 0.55)";
+      ctx.shadowBlur = 18;
+    } else {
+      ctx.shadowColor = "rgba(45, 179, 176, 0.25)";
+      ctx.shadowBlur = 10 + game.pulse * 6;
+    }
+
+    const btnGrad = ctx.createLinearGradient(bx, by, bx, by + btn.h);
+    if (menuUi.hoverStart) {
+      btnGrad.addColorStop(0, "#3ad0cb");
+      btnGrad.addColorStop(1, "#228c8b");
+    } else {
+      btnGrad.addColorStop(0, "#2db3b0");
+      btnGrad.addColorStop(1, "#1c6e70");
+    }
+    ctx.fillStyle = btnGrad;
+    ctx.beginPath();
+    ctx.roundRect(bx, by, btn.w, btn.h, 10);
+    ctx.fill();
+    ctx.restore();
+
+    // Animated diagonal sheen sweep across the button
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(bx, by, btn.w, btn.h, 10);
+    ctx.clip();
+    const sheenX = bx - 80 + ((bgTime * 110) % (btn.w + 180));
+    const sheenGrad = ctx.createLinearGradient(sheenX, by, sheenX + 46, by + btn.h);
+    sheenGrad.addColorStop(0, "rgba(255, 255, 255, 0)");
+    sheenGrad.addColorStop(0.5, menuUi.hoverStart ? "rgba(255, 255, 255, 0.28)" : "rgba(255, 255, 255, 0.14)");
+    sheenGrad.addColorStop(1, "rgba(255, 255, 255, 0)");
+    ctx.fillStyle = sheenGrad;
+    ctx.fillRect(sheenX, by, 50, btn.h);
+    ctx.restore();
+
+    // Button rim border
+    ctx.strokeStyle = menuUi.hoverStart ? "#a8fffb" : PALETTE.tealBright;
+    ctx.lineWidth = 1.75;
+    ctx.beginPath();
+    ctx.roundRect(bx, by, btn.w, btn.h, 10);
+    ctx.stroke();
+
+    // Button label
+    ctx.font = '800 18px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.fillStyle = "#0a1516";
+    ctx.fillText("START GAME", bx + btn.w / 2, by + btn.h / 2 + 1);
+
+    // Subtle footer hint
+    ctx.font = '500 11px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.fillStyle = `rgba(140, 166, 167, ${0.55 + game.pulse * 0.3})`;
+    ctx.fillText(
+      "ENTER / SPACE to Start  •  TAB or 1/2 to Switch Mode",
+      WIDTH / 2,
+      p.y + p.h - 22
     );
+
+    ctx.restore();
   }
 
   function drawCapstan() {
@@ -1071,7 +1474,7 @@
     const barH = 6;
     const barX = (WIDTH - barW) / 2;
     const barY = 212;
-    const progress = 1 - game.timeLeft / 60;
+    const progress = 1 - game.timeLeft / game.maxTime;
 
     ctx.fillStyle = "rgba(45, 179, 176, 0.16)";
     ctx.fillRect(barX, barY, barW, barH);
