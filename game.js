@@ -516,6 +516,7 @@
       quadDragScale: 1.0,
       floodDurationScale: 1.0,
       ebbDurationScale: 1.0,
+      rampRateScale: 1.0,
       goalYOffset: 0, // relative to CHANNEL_LAYOUT.y + 38
       failYOffset: 0, // relative to CHANNEL_LAYOUT.y + CHANNEL_LAYOUT.h - 14
       maxOffset: 30,
@@ -526,13 +527,14 @@
       name: "Abyssal Finale",
       acousticDampeners: true,
       timeBonus: -10,
-      floodScale: 0.9,
-      ebbScale: 1.48,
-      impulseScale: 0.94,
+      floodScale: 0.95,
+      ebbScale: 1.6,
+      impulseScale: 0.96,
       linearDragScale: 1.55, // stronger viscous water resistance
       quadDragScale: 1.85, // heavier turbulent hydrodynamic drag
-      floodDurationScale: 0.72, // shorter flood windows
-      ebbDurationScale: 1.15, // longer high-pressure ebb windows
+      floodDurationScale: 0.48, // fast tide reversals between flood & ebb
+      ebbDurationScale: 0.62,
+      rampRateScale: 1.85, // sharper current snap during reversals
       goalYOffset: -8, // higher dock gate (longer climb)
       failYOffset: -18, // raised fail boundary (tighter rear margin)
       maxOffset: 20, // tighter lateral channel walls
@@ -745,6 +747,17 @@
     };
   }
 
+  function createRhythmState(modeId) {
+    const isHard = modeId === MODES.HARD.id;
+    return {
+      beatInterval: isHard ? 0.66 : 0.78,
+      tolerance: isHard ? 0.21 : 0.26, // normalized distance to nearest beat (0..0.5)
+      phase: 0, // 0..1 repeating beat cycle
+      beatFlash: 0,
+      lastQuality: "", // "ON-BEAT", "OFF-BEAT", "REPEAT"
+    };
+  }
+
   function createInitialState() {
     const mode = getActiveMode();
     const level = getActiveLevel();
@@ -769,6 +782,7 @@
       bestStreak: 0,
       channelOffset: 0, // synced with barge horizontal offset from center
       current: createCurrentState(mode.id, level),
+      rhythm: createRhythmState(mode.id),
       barge: createBargeState(),
       leftCapstan: createCapstanNode(-1, CAPSTAN_CONFIG.leftX, CAPSTAN_CONFIG.y),
       rightCapstan: createCapstanNode(1, CAPSTAN_CONFIG.rightX, CAPSTAN_CONFIG.y),
@@ -894,12 +908,32 @@
     const ry = typeof strikeY === "number" ? strikeY : node.y;
 
     const isAlternating = game.lastStrikeSide === 0 || game.lastStrikeSide !== side;
+    const isFirstStrike = game.lastStrikeSide === 0;
     let effectiveness = 1.0;
+    let isOffBeat = false;
 
     if (isAlternating) {
       game.sameSideCount = 0;
-      game.strikeStreak += 1;
-      game.bestStreak = Math.max(game.bestStreak, game.strikeStreak);
+
+      // Level 2 requires accurately timed alternating strikes inside the beat window
+      if (game.acousticDampeners && !isFirstStrike) {
+        const beatDist = Math.min(game.rhythm.phase, 1 - game.rhythm.phase);
+        if (beatDist <= game.rhythm.tolerance) {
+          effectiveness = 1.12;
+          game.rhythm.lastQuality = "ON-BEAT";
+          game.strikeStreak += 1;
+          game.bestStreak = Math.max(game.bestStreak, game.strikeStreak);
+        } else {
+          isOffBeat = true;
+          effectiveness = 0.38;
+          game.rhythm.lastQuality = "OFF-BEAT";
+          game.strikeStreak = 0;
+        }
+      } else {
+        game.rhythm.lastQuality = "ON-BEAT";
+        game.strikeStreak += 1;
+        game.bestStreak = Math.max(game.bestStreak, game.strikeStreak);
+      }
     } else {
       const idx = Math.min(
         game.sameSideCount,
@@ -908,17 +942,20 @@
       effectiveness = BARGE_CONFIG.weakMultipliers[idx];
       game.sameSideCount += 1;
       game.strikeStreak = 0;
+      game.rhythm.lastQuality = "REPEAT";
     }
 
     game.lastStrikeSide = side;
 
+    const strongStrike = isAlternating && !isOffBeat;
+
     // Ratchet drum & chain tension impulse scaled by strike effectiveness
     node.clicks += 1;
-    node.flash = isAlternating ? 1 : 0.45;
-    node.tension = Math.min(1, node.tension + (isAlternating ? 0.68 : 0.28 * effectiveness));
-    node.pawlBounce = isAlternating ? 1 : 0.55;
-    node.tautTimer = isAlternating ? 0.52 : 0.18;
-    node.tautStrength = isAlternating ? 1.0 : 0.34;
+    node.flash = strongStrike ? 1 : 0.45;
+    node.tension = Math.min(1, node.tension + (strongStrike ? 0.68 : 0.26 * effectiveness));
+    node.pawlBounce = strongStrike ? 1 : 0.55;
+    node.tautTimer = strongStrike ? 0.52 : 0.18;
+    node.tautStrength = strongStrike ? 1.0 : 0.34;
     node.twangPhase = 0;
     node.angularVelocity = Math.max(
       -CAPSTAN_CONFIG.maxSpeed,
@@ -943,13 +980,13 @@
     barge.velocity.x += (side * impulse * 0.28) / BARGE_CONFIG.mass;
 
     // Slight coupling tension on the opposite chain during a strong alternating pull
-    if (isAlternating) {
+    if (strongStrike) {
       const otherNode = getCapstanNode(-side);
       otherNode.tension = Math.min(0.85, otherNode.tension + 0.14);
     }
 
-    // Award score scaled by alternating vs repeated same-side strike
-    const basePoints = isAlternating ? 10 : Math.max(1, Math.round(6 * effectiveness));
+    // Award score scaled by alternating + timing accuracy
+    const basePoints = strongStrike ? 10 : Math.max(1, Math.round(6 * effectiveness));
     game.score = Math.min(game.targetScore, game.score + basePoints);
 
     // Visual ripple at exact mapped strike coordinates
@@ -957,23 +994,29 @@
       x: rx,
       y: ry,
       radius: 8,
-      alpha: isAlternating ? 0.95 : 0.55,
-      color: isAlternating ? "92, 230, 224" : "232, 168, 92",
+      alpha: strongStrike ? 0.95 : 0.55,
+      color: strongStrike ? "92, 230, 224" : "232, 168, 92",
       side,
     });
 
-    // Floating callout communicating strong alternating vs weaker repeat strike
-    const label = isAlternating
-      ? game.strikeStreak >= 2
-        ? `ALT ×${game.strikeStreak}`
-        : "PULL!"
-      : `WEAK ${Math.round(effectiveness * 100)}%`;
+    // Floating callout communicating strong on-beat vs off-beat dampened vs weak repeat
+    const label = !isAlternating
+      ? `WEAK ${Math.round(effectiveness * 100)}%`
+      : isOffBeat
+        ? "OFF-BEAT 38%"
+        : game.acousticDampeners
+          ? game.strikeStreak >= 2
+            ? `ON-BEAT ×${game.strikeStreak}`
+            : "ON-BEAT!"
+          : game.strikeStreak >= 2
+            ? `ALT ×${game.strikeStreak}`
+            : "PULL!";
     game.callouts.push({
       x: node.x,
       y: node.y - CAPSTAN_CONFIG.radius - 26,
-      vy: isAlternating ? -42 : -26,
+      vy: strongStrike ? -42 : -26,
       text: label,
-      color: isAlternating ? PALETTE.tealBright : "#e8a85c",
+      color: strongStrike ? PALETTE.tealBright : "#e8a85c",
       alpha: 1,
     });
   }
@@ -1268,13 +1311,26 @@
       });
     }
 
-    // Smoothly ramp water force so current reversals feel weighty, never jerky
+    // Smoothly ramp water force (faster snap on Level 2)
+    const lv = getActiveLevel();
     const desiredForce = cur.direction * cur.targetStrength;
-    cur.force += (desiredForce - cur.force) * Math.min(1, dt * CURRENT_CONFIG.rampRate);
+    const ramp = CURRENT_CONFIG.rampRate * (lv.rampRateScale || 1);
+    cur.force += (desiredForce - cur.force) * Math.min(1, dt * ramp);
 
     // Advance animated water current streamlines in the flow direction
     cur.flowOffset += cur.force * 1.15 * dt;
     cur.reverseFlash = Math.max(0, cur.reverseFlash - dt * 2.2);
+  }
+
+  function updateRhythm(dt) {
+    if (!game.acousticDampeners) return;
+    const r = game.rhythm;
+    const prevPhase = r.phase;
+    r.phase = (r.phase + dt / r.beatInterval) % 1;
+    if (r.phase < prevPhase) {
+      r.beatFlash = 1;
+    }
+    r.beatFlash = Math.max(0, r.beatFlash - dt * 4.5);
   }
 
   function updateBarge(dt) {
@@ -1399,6 +1455,7 @@
       game.timeLeft = Math.max(0, game.timeLeft - dt);
 
       updateCurrent(dt);
+      updateRhythm(dt);
       const forwardPullDelta = updateBarge(dt);
       updateCapstanNode(game.leftCapstan, false, forwardPullDelta, dt);
       updateCapstanNode(game.rightCapstan, false, forwardPullDelta, dt);
@@ -2885,6 +2942,34 @@
     if (nextSide !== 0) {
       const targetNode = getCapstanNode(nextSide);
       ctx.save();
+
+      // Level 2 rhythm timing ring converging onto the hitRadius ring
+      if (game.acousticDampeners) {
+        const r = game.rhythm;
+        const beatDist = Math.min(r.phase, 1 - r.phase);
+        const inWindow = beatDist <= r.tolerance;
+        const ringRadius = CAPSTAN_CONFIG.hitRadius + (1 - r.phase) * 34;
+
+        ctx.beginPath();
+        ctx.arc(targetNode.x, targetNode.y, ringRadius, 0, Math.PI * 2);
+        ctx.strokeStyle = inWindow
+          ? "rgba(92, 230, 224, 0.92)"
+          : "rgba(232, 168, 92, 0.52)";
+        ctx.lineWidth = inWindow ? 3 : 1.75;
+        ctx.stroke();
+
+        // Compact beat pulse pip above the NEXT label
+        ctx.font = '700 10px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+        ctx.textAlign = "center";
+        ctx.textBaseline = "bottom";
+        ctx.fillStyle = inWindow ? PALETTE.tealBright : "#e8a85c";
+        ctx.fillText(
+          inWindow ? "STRIKE NOW!" : "WAIT BEAT...",
+          targetNode.x,
+          targetNode.y - CAPSTAN_CONFIG.radius - 30
+        );
+      }
+
       ctx.beginPath();
       ctx.arc(
         targetNode.x,
