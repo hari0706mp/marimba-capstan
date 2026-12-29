@@ -512,17 +512,52 @@
       floodScale: 1.0,
       ebbScale: 1.0,
       impulseScale: 1.0,
+      linearDragScale: 1.0,
+      quadDragScale: 1.0,
+      floodDurationScale: 1.0,
+      ebbDurationScale: 1.0,
+      goalYOffset: 0, // relative to CHANNEL_LAYOUT.y + 38
+      failYOffset: 0, // relative to CHANNEL_LAYOUT.y + CHANNEL_LAYOUT.h - 14
+      maxOffset: 30,
+      gearSpeedScale: 1.0,
     }),
     Object.freeze({
       id: 2,
-      name: "Echo Chamber",
+      name: "Abyssal Finale",
       acousticDampeners: true,
-      timeBonus: -5,
-      floodScale: 0.95,
-      ebbScale: 1.25,
-      impulseScale: 0.92,
+      timeBonus: -10,
+      floodScale: 0.9,
+      ebbScale: 1.48,
+      impulseScale: 0.94,
+      linearDragScale: 1.55, // stronger viscous water resistance
+      quadDragScale: 1.85, // heavier turbulent hydrodynamic drag
+      floodDurationScale: 0.72, // shorter flood windows
+      ebbDurationScale: 1.15, // longer high-pressure ebb windows
+      goalYOffset: -8, // higher dock gate (longer climb)
+      failYOffset: -18, // raised fail boundary (tighter rear margin)
+      maxOffset: 20, // tighter lateral channel walls
+      gearSpeedScale: 1.75, // faster stressed clockwork gears
     }),
   ]);
+
+  // Subtle celebratory particles for the dedicated Level 2 final victory screen
+  const VICTORY_SPARKS = Array.from({ length: 28 }, (_, i) => ({
+    x: 160 + ((i * 97) % 640),
+    y: 80 + ((i * 73) % 440),
+    r: 1.5 + (i % 3) * 0.9,
+    speedY: 16 + (i % 5) * 7,
+    phase: i * 0.85,
+    isTeal: i % 2 === 0,
+  }));
+
+  function getLevelBounds() {
+    const lv = getActiveLevel();
+    return {
+      goalY: BARGE_CONFIG.goalY + lv.goalYOffset,
+      failY: BARGE_CONFIG.failY + lv.failYOffset,
+      maxOffset: lv.maxOffset,
+    };
+  }
 
   let currentLevelIndex = 0;
 
@@ -691,11 +726,15 @@
     const lv = level || getActiveLevel();
     const floodStrength = cfg.floodStrength * lv.floodScale;
     const ebbStrength = cfg.ebbStrength * lv.ebbScale;
+    const floodDuration = cfg.floodDuration * lv.floodDurationScale;
+    const ebbDuration = cfg.ebbDuration * lv.ebbDurationScale;
     return {
       phase: "FLOOD", // "FLOOD" assists forward (-Y), "EBB" pushes backward (+Y)
       direction: -1, // -1 up/forward, +1 down/backward
-      duration: cfg.floodDuration,
-      timeLeft: cfg.floodDuration,
+      duration: floodDuration,
+      timeLeft: floodDuration,
+      floodDuration,
+      ebbDuration,
       floodStrength,
       ebbStrength,
       targetStrength: floodStrength,
@@ -1213,7 +1252,7 @@
       const nextIsFlood = cur.phase !== "FLOOD";
       cur.phase = nextIsFlood ? "FLOOD" : "EBB";
       cur.direction = nextIsFlood ? -1 : 1;
-      cur.duration = nextIsFlood ? cfg.floodDuration : cfg.ebbDuration;
+      cur.duration = nextIsFlood ? cur.floodDuration : cur.ebbDuration;
       cur.timeLeft = cur.duration;
       cur.targetStrength = nextIsFlood ? cur.floodStrength : cur.ebbStrength;
       cur.reverseFlash = 1;
@@ -1265,9 +1304,11 @@
     );
     barge.position.x += barge.velocity.x * dt;
 
-    // Clamp cleanly inside the channel walls
-    const minX = CHANNEL_LAYOUT.cx - BARGE_CONFIG.maxOffset;
-    const maxX = CHANNEL_LAYOUT.cx + BARGE_CONFIG.maxOffset;
+    // Clamp cleanly inside the level's channel boundaries (tighter on Level 2)
+    const lv = getActiveLevel();
+    const bounds = getLevelBounds();
+    const minX = CHANNEL_LAYOUT.cx - bounds.maxOffset;
+    const maxX = CHANNEL_LAYOUT.cx + bounds.maxOffset;
     if (barge.position.x < minX) {
       barge.position.x = minX;
       barge.velocity.x = Math.max(0, barge.velocity.x * -0.2);
@@ -1276,18 +1317,18 @@
       barge.velocity.x = Math.min(0, barge.velocity.x * -0.2);
     }
 
-    // Heavy barge forward inertia with timed ebb/flood current + linear & quadratic water drag
+    // Heavy barge forward inertia with timed ebb/flood current + stronger Level 2 water resistance
     const vy = barge.velocity.y;
     const currentAccelY = game.current.force / BARGE_CONFIG.mass;
     const waterDragForce =
-      BARGE_CONFIG.linearWaterDrag * vy +
-      BARGE_CONFIG.quadWaterDrag * vy * Math.abs(vy);
+      BARGE_CONFIG.linearWaterDrag * lv.linearDragScale * vy +
+      BARGE_CONFIG.quadWaterDrag * lv.quadDragScale * vy * Math.abs(vy);
     const dragAccelY = -waterDragForce / BARGE_CONFIG.mass;
 
     barge.velocity.y += (currentAccelY + dragAccelY) * dt;
     barge.velocity.y = Math.max(
       -BARGE_CONFIG.maxForwardSpeed,
-      Math.min(BARGE_CONFIG.maxForwardSpeed * 0.75, barge.velocity.y)
+      Math.min(BARGE_CONFIG.maxForwardSpeed * 0.78, barge.velocity.y)
     );
     if (Math.abs(barge.velocity.y) < 0.25 && Math.abs(game.current.force) < 1) {
       barge.velocity.y = 0;
@@ -1296,17 +1337,17 @@
     const prevBaseY = barge.position.y - barge.movement.bobOffset;
     let nextBaseY = prevBaseY + barge.velocity.y * dt;
 
-    // Dock-based victory at goalY & fail-boundary defeat at failY
-    if (nextBaseY < BARGE_CONFIG.goalY) {
-      nextBaseY = BARGE_CONFIG.goalY;
+    // Dock-based victory at bounds.goalY & fail-boundary defeat at bounds.failY
+    if (nextBaseY < bounds.goalY) {
+      nextBaseY = bounds.goalY;
       barge.velocity.y = 0;
-    } else if (nextBaseY > BARGE_CONFIG.failY + 6) {
-      nextBaseY = BARGE_CONFIG.failY + 6;
+    } else if (nextBaseY > bounds.failY + 6) {
+      nextBaseY = bounds.failY + 6;
       barge.velocity.y = 0;
     }
 
     const forwardPullDelta = Math.max(0, prevBaseY - nextBaseY);
-    const travelDist = BARGE_CONFIG.startY - BARGE_CONFIG.goalY;
+    const travelDist = BARGE_CONFIG.startY - bounds.goalY;
     barge.progress = Math.max(
       0,
       Math.min(1, (BARGE_CONFIG.startY - nextBaseY) / travelDist)
@@ -1390,12 +1431,16 @@
         }
       }
 
+      const bounds = getLevelBounds();
       const bargeBaseY = game.barge.position.y - game.barge.movement.bobOffset;
-      if (bargeBaseY <= BARGE_CONFIG.goalY + 2) {
-        game.endReason = "DOCKED AT GATE";
+      if (bargeBaseY <= bounds.goalY + 2) {
+        game.endReason =
+          game.level === LEVELS.length
+            ? "FINALE DOCK CLEARED"
+            : "DOCKED AT GATE";
         game.score = Math.max(game.score, game.targetScore);
         setState(STATES.WIN);
-      } else if (bargeBaseY >= BARGE_CONFIG.failY) {
+      } else if (bargeBaseY >= bounds.failY) {
         game.endReason = "FAIL BOUNDARY BREACHED";
         setState(STATES.LOSE);
       } else if (game.timeLeft <= 0) {
@@ -1406,35 +1451,137 @@
   }
 
   function drawBackground() {
+    const isFinale = currentState !== STATES.MENU && game.level === 2;
+    const gearMult = isFinale ? 1.75 : 1.0;
+
     // 1. Recessed carved wall panels & wainscoting (behind the gears)
     ctx.drawImage(wallCanvas, 0, 0);
 
-    // 2. Subtle rotating brass gears nestled inside the recessed bays
+    // 2. Subtle rotating brass gears nestled inside the recessed bays (faster in Level 2)
     for (const gear of ATTIC_GEARS) {
-      drawBrassGear(gear, gear.phase + bgTime * gear.speed);
+      drawBrassGear(gear, gear.phase + bgTime * gear.speed * gearMult);
     }
 
     // 3. Warm wood beams, rafters, iron brackets, and depth vignette (in front of gears)
     ctx.drawImage(beamsCanvas, 0, 0);
 
-    // 4. Soft warm overhead lantern glow wash
-    const lanternGlow = ctx.createRadialGradient(
-      WIDTH * 0.5,
-      82,
-      10,
-      WIDTH * 0.5,
-      180,
-      460
-    );
-    lanternGlow.addColorStop(0, "rgba(235, 185, 118, 0.11)");
-    lanternGlow.addColorStop(0.6, "rgba(202, 148, 86, 0.04)");
-    lanternGlow.addColorStop(1, "rgba(0, 0, 0, 0)");
-    ctx.fillStyle = lanternGlow;
-    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+    // 4. Updated Level 2 high-pressure storm/copper attic scenery vs warm Level 1 lantern
+    if (isFinale) {
+      // Cool storm-slate high-pressure tint wash
+      ctx.fillStyle = "rgba(10, 18, 28, 0.34)";
+      ctx.fillRect(0, 0, WIDTH, HEIGHT);
 
-    // 5. Crisp outer teal accent line framing the playfield
-    ctx.strokeStyle = "rgba(45, 179, 176, 0.22)";
-    ctx.lineWidth = 1.25;
+      // Pulsing copper/crimson pressure lantern glow from upper rafters
+      const alarmPulse = 0.5 + 0.5 * Math.sin(bgTime * 4.5);
+      const stormGlow = ctx.createRadialGradient(
+        WIDTH * 0.5,
+        88,
+        14,
+        WIDTH * 0.5,
+        210,
+        520
+      );
+      stormGlow.addColorStop(0, `rgba(232, 128, 72, ${0.14 + alarmPulse * 0.08})`);
+      stormGlow.addColorStop(0.5, "rgba(45, 118, 138, 0.08)");
+      stormGlow.addColorStop(1, "rgba(6, 8, 14, 0.38)");
+      ctx.fillStyle = stormGlow;
+      ctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+      // Diagonal copper warning beams from left/right attic rafters
+      ctx.save();
+      ctx.fillStyle = `rgba(224, 108, 117, ${0.03 + alarmPulse * 0.035})`;
+      ctx.beginPath();
+      ctx.moveTo(140, 168);
+      ctx.lineTo(310, HEIGHT);
+      ctx.lineTo(220, HEIGHT);
+      ctx.lineTo(90, 168);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(WIDTH - 140, 168);
+      ctx.lineTo(WIDTH - 310, HEIGHT);
+      ctx.lineTo(WIDTH - 220, HEIGHT);
+      ctx.lineTo(WIDTH - 90, 168);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+
+      // Overhead brass pressure gauge dial mounted on the attic tie-beam above the channel
+      const gx = WIDTH / 2;
+      const gy = 114;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(gx, gy, 28, 0, Math.PI * 2);
+      ctx.fillStyle = "#14181b";
+      ctx.fill();
+      ctx.strokeStyle = PALETTE.brassBright;
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+
+      // Red overpressure zone arc
+      ctx.beginPath();
+      ctx.arc(gx, gy, 22, -Math.PI * 0.15, Math.PI * 0.25);
+      ctx.strokeStyle = "rgba(224, 108, 117, 0.8)";
+      ctx.lineWidth = 3.5;
+      ctx.stroke();
+
+      // Vibrating pressure needle driven by current phase
+      const baseNeedle = game.current.phase === "EBB" ? 0.18 : -0.35;
+      const jitter = Math.sin(bgTime * 16) * 0.06;
+      ctx.save();
+      ctx.translate(gx, gy);
+      ctx.rotate(baseNeedle + jitter);
+      ctx.strokeStyle = "#e8a85c";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-4, 0);
+      ctx.lineTo(19, 0);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.beginPath();
+      ctx.arc(gx, gy, 3.5, 0, Math.PI * 2);
+      ctx.fillStyle = PALETTE.brassBright;
+      ctx.fill();
+
+      ctx.font = '700 8px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#e8a85c";
+      ctx.fillText("PSI", gx, gy + 16);
+      ctx.restore();
+
+      // Rising warm copper storm embers / steam motes
+      for (const mote of DUST_MOTES) {
+        const my = ((mote.y - bgTime * mote.speedY * 2.4) % HEIGHT + HEIGHT) % HEIGHT;
+        const mx = mote.x + Math.sin(bgTime * mote.driftFreq * 1.8 + mote.phase) * mote.driftAmp;
+        ctx.beginPath();
+        ctx.arc(mx, my, mote.r, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(232, 152, 92, ${mote.alpha * 1.25})`;
+        ctx.fill();
+      }
+    } else {
+      // Level 1 / Menu: soft warm overhead lantern glow wash
+      const lanternGlow = ctx.createRadialGradient(
+        WIDTH * 0.5,
+        82,
+        10,
+        WIDTH * 0.5,
+        180,
+        460
+      );
+      lanternGlow.addColorStop(0, "rgba(235, 185, 118, 0.11)");
+      lanternGlow.addColorStop(0.6, "rgba(202, 148, 86, 0.04)");
+      lanternGlow.addColorStop(1, "rgba(0, 0, 0, 0)");
+      ctx.fillStyle = lanternGlow;
+      ctx.fillRect(0, 0, WIDTH, HEIGHT);
+    }
+
+    // 5. Crisp outer accent line framing the playfield
+    ctx.strokeStyle = isFinale
+      ? "rgba(232, 138, 82, 0.35)"
+      : "rgba(45, 179, 176, 0.22)";
+    ctx.lineWidth = isFinale ? 1.6 : 1.25;
     ctx.strokeRect(12.5, 12.5, WIDTH - 25, HEIGHT - 25);
   }
 
@@ -2122,14 +2269,25 @@
     ctx.fillStyle = "rgba(215, 228, 228, 0.25)";
     ctx.fillRect(ch.x + 6, carriageY - 4, ch.w - 12, 2);
 
-    // Goal dock finish line at top of channel, start marker, & fail boundary at bottom
+    // Goal dock finish line at top of channel, start marker, & fail boundary at bottom (tighter on Level 2)
+    const bounds = getLevelBounds();
     ctx.save();
+    // Subtle tighter lateral bumper rails on Level 2 showing reduced sway margin
+    if (game.level === 2) {
+      const bumperW = (ch.w - bounds.maxOffset * 2 - BARGE_CONFIG.length) / 2;
+      if (bumperW > 2) {
+        ctx.fillStyle = "rgba(224, 108, 117, 0.14)";
+        ctx.fillRect(ch.x + 6, ch.y + 8, bumperW, ch.h - 16);
+        ctx.fillRect(ch.x + ch.w - 6 - bumperW, ch.y + 8, bumperW, ch.h - 16);
+      }
+    }
+
     ctx.setLineDash([6, 5]);
     ctx.strokeStyle = PALETTE.tealBright;
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(ch.x + 8, BARGE_CONFIG.goalY);
-    ctx.lineTo(ch.x + ch.w - 8, BARGE_CONFIG.goalY);
+    ctx.moveTo(ch.x + 8, bounds.goalY);
+    ctx.lineTo(ch.x + ch.w - 8, bounds.goalY);
     ctx.stroke();
 
     ctx.strokeStyle = "rgba(202, 164, 92, 0.35)";
@@ -2140,16 +2298,16 @@
     ctx.stroke();
 
     // Fail boundary hazard strip & dashed coral line
-    const failDist = BARGE_CONFIG.failY - (game.barge.position.y - game.barge.movement.bobOffset);
-    const dangerPulse = failDist < 34 ? 0.55 + 0.45 * Math.sin(bgTime * 14) : 0.7;
-    ctx.fillStyle = `rgba(224, 108, 117, ${failDist < 34 ? 0.16 * dangerPulse : 0.08})`;
-    ctx.fillRect(ch.x + 6, BARGE_CONFIG.failY, ch.w - 12, ch.y + ch.h - 6 - BARGE_CONFIG.failY);
+    const failDist = bounds.failY - (game.barge.position.y - game.barge.movement.bobOffset);
+    const dangerPulse = failDist < 36 ? 0.55 + 0.45 * Math.sin(bgTime * 14) : 0.72;
+    ctx.fillStyle = `rgba(224, 108, 117, ${failDist < 36 ? 0.2 * dangerPulse : 0.1})`;
+    ctx.fillRect(ch.x + 6, bounds.failY, ch.w - 12, ch.y + ch.h - 6 - bounds.failY);
 
     ctx.strokeStyle = `rgba(224, 108, 117, ${dangerPulse})`;
-    ctx.lineWidth = failDist < 34 ? 2.5 : 1.8;
+    ctx.lineWidth = failDist < 36 ? 2.6 : 1.9;
     ctx.beginPath();
-    ctx.moveTo(ch.x + 8, BARGE_CONFIG.failY);
-    ctx.lineTo(ch.x + ch.w - 8, BARGE_CONFIG.failY);
+    ctx.moveTo(ch.x + 8, bounds.failY);
+    ctx.lineTo(ch.x + ch.w - 8, bounds.failY);
     ctx.stroke();
     ctx.setLineDash([]);
 
@@ -2157,11 +2315,11 @@
     ctx.textAlign = "center";
     ctx.textBaseline = "bottom";
     ctx.fillStyle = PALETTE.tealBright;
-    ctx.fillText("DOCK GATE", ch.cx, BARGE_CONFIG.goalY - 4);
+    ctx.fillText("DOCK GATE", ch.cx, bounds.goalY - 4);
 
     ctx.textBaseline = "top";
     ctx.fillStyle = `rgba(224, 108, 117, ${Math.min(1, dangerPulse + 0.15)})`;
-    ctx.fillText("FAIL BOUNDARY", ch.cx, BARGE_CONFIG.failY + 2);
+    ctx.fillText("FAIL BOUNDARY", ch.cx, bounds.failY + 2);
     ctx.restore();
 
     // Channel label etched on top header bar
@@ -2966,7 +3124,176 @@
     ctx.restore();
   }
 
+  function drawFinalVictoryOverlay() {
+    renderPlaying();
+
+    const p = OVERLAY_LAYOUT.panel;
+    const gold = PALETTE.brassBright;
+    const teal = PALETTE.tealBright;
+
+    ctx.save();
+    // Deep celebratory vignette backdrop
+    const bgGrad = ctx.createRadialGradient(
+      WIDTH / 2,
+      HEIGHT / 2,
+      60,
+      WIDTH / 2,
+      HEIGHT / 2,
+      WIDTH * 0.62
+    );
+    bgGrad.addColorStop(0, "rgba(18, 32, 34, 0.72)");
+    bgGrad.addColorStop(1, "rgba(6, 8, 10, 0.88)");
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+    // Rising celebratory gold & teal sparkle particles
+    for (const sp of VICTORY_SPARKS) {
+      const sy = ((sp.y - bgTime * sp.speedY) % HEIGHT + HEIGHT) % HEIGHT;
+      const sx = sp.x + Math.sin(bgTime * 1.4 + sp.phase) * 18;
+      const twinkle = 0.45 + 0.55 * Math.sin(bgTime * 4 + sp.phase);
+      ctx.beginPath();
+      ctx.arc(sx, sy, sp.r * twinkle, 0, Math.PI * 2);
+      ctx.fillStyle = sp.isTeal
+        ? `rgba(92, 230, 224, ${0.55 * twinkle})`
+        : `rgba(232, 194, 108, ${0.6 * twinkle})`;
+      ctx.fill();
+    }
+
+    // Panel drop shadow
+    ctx.fillStyle = "rgba(0, 0, 0, 0.62)";
+    ctx.beginPath();
+    ctx.roundRect(p.x - 16, p.y - 10, p.w + 42, p.h + 36, 16);
+    ctx.fill();
+
+    // Ornate carved finale plaque
+    const panelGrad = ctx.createLinearGradient(p.x, p.y - 20, p.x, p.y + p.h + 16);
+    panelGrad.addColorStop(0, "rgba(28, 36, 38, 0.97)");
+    panelGrad.addColorStop(0.55, "rgba(18, 22, 24, 0.98)");
+    panelGrad.addColorStop(1, "rgba(22, 18, 14, 0.98)");
+    ctx.fillStyle = panelGrad;
+    ctx.strokeStyle = gold;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.roundRect(p.x - 20, p.y - 20, p.w + 40, p.h + 36, 14);
+    ctx.fill();
+    ctx.stroke();
+
+    // Inner glowing teal frame
+    ctx.strokeStyle = `rgba(92, 230, 224, ${0.42 + game.pulse * 0.3})`;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.roundRect(p.x - 8, p.y - 8, p.w + 16, p.h + 12, 10);
+    ctx.stroke();
+
+    // Dual rotating brass & teal crest wheels flanking the crown badge
+    for (const dir of [-1, 1]) {
+      ctx.save();
+      ctx.translate(WIDTH / 2 + dir * 138, p.y + 30);
+      ctx.rotate(dir * bgTime * 0.7);
+      for (let i = 0; i < 6; i++) {
+        ctx.save();
+        ctx.rotate((i * Math.PI * 2) / 6);
+        ctx.fillStyle = i % 2 === 0 ? teal : gold;
+        ctx.fillRect(6, -1.5, 10, 3);
+        ctx.restore();
+      }
+      ctx.beginPath();
+      ctx.arc(0, 0, 6, 0, Math.PI * 2);
+      ctx.fillStyle = gold;
+      ctx.fill();
+      ctx.restore();
+    }
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+
+    // Crown / finale badge
+    ctx.font = '800 11px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.fillStyle = gold;
+    ctx.fillText(
+      `★  LEVEL 2 FINALE CLEARED  •  ${game.mode} MODE  ★`,
+      WIDTH / 2,
+      p.y + 30
+    );
+
+    // Grand victory headline with brass-to-teal gradient
+    const titleGrad = ctx.createLinearGradient(WIDTH / 2 - 200, 0, WIDTH / 2 + 200, 0);
+    titleGrad.addColorStop(0, teal);
+    titleGrad.addColorStop(0.5, "#f5f8ee");
+    titleGrad.addColorStop(1, gold);
+
+    ctx.font = '800 44px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.fillStyle = "rgba(0, 0, 0, 0.55)";
+    ctx.fillText("GRAND VICTORY", WIDTH / 2, p.y + 84);
+    ctx.fillStyle = titleGrad;
+    ctx.fillText("GRAND VICTORY", WIDTH / 2, p.y + 81);
+
+    // Subtitle
+    ctx.font = '600 13px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.fillStyle = teal;
+    ctx.fillText(
+      "CAMPAIGN COMPLETE  •  RESONANCE CHANNEL MASTERED",
+      WIDTH / 2,
+      p.y + 122
+    );
+
+    // Stats row
+    const statsY = p.y + 186;
+    const stats = [
+      ["FINALE TIME", `${game.elapsed.toFixed(1)}s`],
+      ["FINAL SCORE", `${game.score}`],
+      ["BEST STREAK", `×${game.bestStreak}`],
+      ["L/R STRIKES", `${game.leftCapstan.clicks}/${game.rightCapstan.clicks}`],
+    ];
+    const colW = (p.w - 48) / stats.length;
+    for (let i = 0; i < stats.length; i++) {
+      const cx = p.x + 24 + colW * (i + 0.5);
+      ctx.fillStyle = "rgba(10, 14, 16, 0.8)";
+      ctx.strokeStyle = "rgba(202, 164, 92, 0.35)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(cx - colW / 2 + 5, statsY - 28, colW - 10, 56, 7);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = '700 9px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+      ctx.fillStyle = PALETTE.textMuted;
+      ctx.fillText(stats[i][0], cx, statsY - 11);
+
+      ctx.font = '800 19px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+      ctx.fillStyle = i % 2 === 0 ? teal : gold;
+      ctx.fillText(stats[i][1], cx, statsY + 11);
+    }
+
+    // Buttons
+    drawOverlayButton(
+      OVERLAY_LAYOUT.winNextBtn,
+      "PLAY AGAIN (L1)",
+      teal,
+      true,
+      overlayUi.hoverBtn === "next"
+    );
+    drawOverlayButton(
+      OVERLAY_LAYOUT.winRestartBtn,
+      "REPLAY FINALE (R)",
+      gold,
+      false,
+      overlayUi.hoverBtn === "restart"
+    );
+
+    ctx.font = '600 12px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.fillStyle =
+      overlayUi.hoverBtn === "menu" ? teal : PALETTE.textMuted;
+    ctx.fillText("← MENU (ESC / M)", WIDTH / 2, OVERLAY_LAYOUT.menuBtn.y + 16);
+
+    ctx.restore();
+  }
+
   function renderWin() {
+    if (game.level === LEVELS.length) {
+      drawFinalVictoryOverlay();
+      return;
+    }
     drawResultOverlay(true);
   }
 
