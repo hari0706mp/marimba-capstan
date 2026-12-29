@@ -20,6 +20,284 @@
     LOSE: "LOSE",
   });
 
+  // Procedural Web Audio API sound engine (activated on first user gesture)
+  const MUTE_BTN_RECT = Object.freeze({ x: WIDTH - 122, y: 72, w: 90, h: 24 });
+  let hoverMuteBtn = false;
+
+  const SoundEngine = (() => {
+    let audioCtx = null;
+    let masterGain = null;
+    let noiseBuffer = null;
+    let waterSource = null;
+    let waterFilter = null;
+    let waterGain = null;
+    let muted = false;
+    let unlocked = false;
+
+    function createNoiseBuffer(context) {
+      const length = context.sampleRate * 2;
+      const buffer = context.createBuffer(1, length, context.sampleRate);
+      const data = buffer.getChannelData(0);
+      // Soft pink-ish filtered noise for natural water & mallet attack
+      let b0 = 0;
+      let b1 = 0;
+      let b2 = 0;
+      for (let i = 0; i < length; i++) {
+        const white = Math.random() * 2 - 1;
+        b0 = 0.997 * b0 + white * 0.029;
+        b1 = 0.985 * b1 + white * 0.032;
+        b2 = 0.95 * b2 + white * 0.048;
+        data[i] = Math.max(-1, Math.min(1, (b0 + b1 + b2 + white * 0.12) * 1.4));
+      }
+      return buffer;
+    }
+
+    function ensureWaterLoop() {
+      if (!audioCtx || !noiseBuffer || waterSource) return;
+
+      waterSource = audioCtx.createBufferSource();
+      waterSource.buffer = noiseBuffer;
+      waterSource.loop = true;
+
+      waterFilter = audioCtx.createBiquadFilter();
+      waterFilter.type = "bandpass";
+      waterFilter.frequency.value = 340;
+      waterFilter.Q.value = 1.1;
+
+      waterGain = audioCtx.createGain();
+      waterGain.gain.value = 0;
+
+      waterSource.connect(waterFilter);
+      waterFilter.connect(waterGain);
+      waterGain.connect(masterGain);
+      waterSource.start();
+    }
+
+    function unlock() {
+      if (!audioCtx) {
+        const AudioCtor = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtor) return;
+        audioCtx = new AudioCtor();
+        masterGain = audioCtx.createGain();
+        masterGain.gain.value = muted ? 0 : 0.72;
+        masterGain.connect(audioCtx.destination);
+        noiseBuffer = createNoiseBuffer(audioCtx);
+      }
+
+      if (audioCtx.state === "suspended") {
+        audioCtx.resume().catch(() => {});
+      }
+
+      ensureWaterLoop();
+      unlocked = true;
+    }
+
+    function toggleMute() {
+      if (!unlocked) unlock();
+      muted = !muted;
+      if (audioCtx && masterGain) {
+        masterGain.gain.setTargetAtTime(muted ? 0 : 0.72, audioCtx.currentTime, 0.025);
+      }
+      return muted;
+    }
+
+    // Wooden marimba mallet strike (harmonic rosewood tone + short wood attack transient)
+    function playMallet(side, effectiveness, streak, isOffBeat) {
+      if (!audioCtx || !unlocked || muted || audioCtx.state !== "running") return;
+
+      const now = audioCtx.currentTime;
+      const baseFreq = side < 0 ? 293.66 : 369.99; // D4 (left) / F#4 (right)
+      const pentatonicBoost = Math.min(streak, 6) * 0.5;
+      const pitch = baseFreq * Math.pow(2, pentatonicBoost / 12) * (isOffBeat ? 0.92 : 1);
+      const gainLevel = Math.max(0.06, Math.min(0.32, 0.24 * effectiveness));
+
+      // Fundamental warm woody tone
+      const osc = audioCtx.createOscillator();
+      const oscGain = audioCtx.createGain();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(pitch, now);
+      osc.frequency.exponentialRampToValueAtTime(pitch * 0.985, now + 0.26);
+
+      oscGain.gain.setValueAtTime(0.001, now);
+      oscGain.gain.linearRampToValueAtTime(gainLevel, now + 0.006);
+      oscGain.gain.exponentialRampToValueAtTime(0.0008, now + (isOffBeat ? 0.14 : 0.34));
+
+      osc.connect(oscGain);
+      oscGain.connect(masterGain);
+      osc.start(now);
+      osc.stop(now + 0.36);
+
+      // 4th harmonic wooden overtone (subtle marimba shimmer)
+      const overOsc = audioCtx.createOscillator();
+      const overGain = audioCtx.createGain();
+      overOsc.type = "sine";
+      overOsc.frequency.setValueAtTime(pitch * 4, now);
+      overGain.gain.setValueAtTime(0.001, now);
+      overGain.gain.linearRampToValueAtTime(gainLevel * (isOffBeat ? 0.08 : 0.22), now + 0.004);
+      overGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.08);
+      overOsc.connect(overGain);
+      overGain.connect(masterGain);
+      overOsc.start(now);
+      overOsc.stop(now + 0.1);
+
+      // Mallet head noise transient
+      if (noiseBuffer) {
+        const nSrc = audioCtx.createBufferSource();
+        nSrc.buffer = noiseBuffer;
+        const nFilter = audioCtx.createBiquadFilter();
+        nFilter.type = "bandpass";
+        nFilter.frequency.value = isOffBeat ? 620 : 1280;
+        nFilter.Q.value = 3.2;
+        const nGain = audioCtx.createGain();
+        nGain.gain.setValueAtTime(gainLevel * 0.42, now);
+        nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
+        nSrc.connect(nFilter);
+        nFilter.connect(nGain);
+        nGain.connect(masterGain);
+        nSrc.start(now);
+        nSrc.stop(now + 0.04);
+      }
+    }
+
+    // Metallic brass ratchet pawl click
+    function playRatchet(side, intensity = 0.5) {
+      if (!audioCtx || !unlocked || muted || audioCtx.state !== "running") return;
+
+      const now = audioCtx.currentTime;
+      const vol = Math.max(0.03, Math.min(0.18, 0.12 * intensity));
+
+      const osc = audioCtx.createOscillator();
+      const oscGain = audioCtx.createGain();
+      osc.type = "square";
+      const startFreq = side < 0 ? 1720 : 1980;
+      osc.frequency.setValueAtTime(startFreq, now);
+      osc.frequency.exponentialRampToValueAtTime(860, now + 0.028);
+
+      const bp = audioCtx.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.frequency.value = 2100;
+      bp.Q.value = 3.5;
+
+      oscGain.gain.setValueAtTime(vol, now);
+      oscGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.032);
+
+      osc.connect(bp);
+      bp.connect(oscGain);
+      oscGain.connect(masterGain);
+      osc.start(now);
+      osc.stop(now + 0.04);
+    }
+
+    // Heavy muffled acoustic dampener collision thud
+    function playMuffledCollision() {
+      if (!audioCtx || !unlocked || muted || audioCtx.state !== "running") return;
+
+      const now = audioCtx.currentTime;
+
+      const thud = audioCtx.createOscillator();
+      const lp = audioCtx.createBiquadFilter();
+      const g = audioCtx.createGain();
+
+      thud.type = "sine";
+      thud.frequency.setValueAtTime(145, now);
+      thud.frequency.exponentialRampToValueAtTime(52, now + 0.22);
+
+      lp.type = "lowpass";
+      lp.frequency.value = 240;
+
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.32, now + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+
+      thud.connect(lp);
+      lp.connect(g);
+      g.connect(masterGain);
+      thud.start(now);
+      thud.stop(now + 0.26);
+
+      if (noiseBuffer) {
+        const nSrc = audioCtx.createBufferSource();
+        nSrc.buffer = noiseBuffer;
+        const nLp = audioCtx.createBiquadFilter();
+        nLp.type = "lowpass";
+        nLp.frequency.value = 300;
+        const nGain = audioCtx.createGain();
+        nGain.gain.setValueAtTime(0.18, now);
+        nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+        nSrc.connect(nLp);
+        nLp.connect(nGain);
+        nGain.connect(masterGain);
+        nSrc.start(now);
+        nSrc.stop(now + 0.16);
+      }
+    }
+
+    // Continuous water current ambient bed modulated by flood/ebb phase & barge speed
+    function updateWaterAmbience(isPlaying, phase, forceMag, bargeSpeed) {
+      if (!audioCtx || !waterGain || !waterFilter) return;
+      const now = audioCtx.currentTime;
+
+      if (!isPlaying || muted || audioCtx.state !== "running") {
+        waterGain.gain.setTargetAtTime(0, now, 0.18);
+        return;
+      }
+
+      const isFlood = phase === "FLOOD";
+      const targetFreq = (isFlood ? 440 : 210) + Math.min(260, forceMag * 2.1 + bargeSpeed * 1.1);
+      const targetGain = 0.032 + Math.min(0.068, forceMag * 0.0005 + bargeSpeed * 0.0003);
+
+      waterFilter.frequency.setTargetAtTime(targetFreq, now, 0.12);
+      waterGain.gain.setTargetAtTime(targetGain, now, 0.12);
+    }
+
+    // Simple warm chord on victory or low descending tone on defeat
+    function playStateChime(nextState) {
+      if (!audioCtx || !unlocked || muted || audioCtx.state !== "running") return;
+      const now = audioCtx.currentTime;
+
+      if (nextState === STATES.WIN) {
+        const notes = [293.66, 369.99, 440.0, 587.33]; // D major arpeggio
+        notes.forEach((freq, idx) => {
+          const osc = audioCtx.createOscillator();
+          const g = audioCtx.createGain();
+          osc.type = "triangle";
+          osc.frequency.setValueAtTime(freq, now + idx * 0.08);
+          g.gain.setValueAtTime(0.001, now + idx * 0.08);
+          g.gain.linearRampToValueAtTime(0.14, now + idx * 0.08 + 0.02);
+          g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.08 + 0.55);
+          osc.connect(g);
+          g.connect(masterGain);
+          osc.start(now + idx * 0.08);
+          osc.stop(now + idx * 0.08 + 0.6);
+        });
+      } else if (nextState === STATES.LOSE) {
+        const osc = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(220, now);
+        osc.frequency.exponentialRampToValueAtTime(110, now + 0.48);
+        g.gain.setValueAtTime(0.18, now);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.52);
+        osc.connect(g);
+        g.connect(masterGain);
+        osc.start(now);
+        osc.stop(now + 0.55);
+      }
+    }
+
+    return {
+      unlock,
+      toggleMute,
+      isMuted: () => muted,
+      isUnlocked: () => unlocked,
+      playMallet,
+      playRatchet,
+      playMuffledCollision,
+      playStateChime,
+      updateWaterAmbience,
+    };
+  })();
+
   const PALETTE = {
     stoneDeep: "#121719",
     stoneDark: "#1a2226",
@@ -830,6 +1108,7 @@
       leftCapstan: createCapstanNode(-1, CAPSTAN_CONFIG.leftX, CAPSTAN_CONFIG.y),
       rightCapstan: createCapstanNode(1, CAPSTAN_CONFIG.rightX, CAPSTAN_CONFIG.y),
       ripples: [],
+      acousticRipples: [],
       callouts: [],
       wake: [],
     };
@@ -837,6 +1116,7 @@
 
   let currentState = STATES.MENU;
   let game = createInitialState();
+  let screenFade = 0; // smooth transition overlay (1 -> 0) on state changes
 
   // Timing state for 60 FPS fixed-timestep accumulator
   let lastTimestamp = 0;
@@ -928,13 +1208,16 @@
 
     currentState = nextState;
     game.stateElapsed = 0;
+    screenFade = 0.72;
     clearInput();
     resetTiming();
 
     if (nextState === STATES.WIN) {
       game.lastResult = "VICTORY";
+      SoundEngine.playStateChime(STATES.WIN);
     } else if (nextState === STATES.LOSE) {
       game.lastResult = "DEFEAT";
+      SoundEngine.playStateChime(STATES.LOSE);
     } else if (nextState === STATES.MENU) {
       game.lastResult = "";
     }
@@ -1058,6 +1341,13 @@
     const basePoints = strongStrike ? 10 : Math.max(1, Math.round(6 * effectiveness));
     game.score = Math.min(game.targetScore, game.score + basePoints);
 
+    if (hitDampener) {
+      SoundEngine.playMuffledCollision();
+    } else {
+      SoundEngine.playMallet(side, effectiveness, game.strikeStreak, isOffBeat);
+      SoundEngine.playRatchet(side, strongStrike ? 0.95 : 0.45);
+    }
+
     // Visual ripple at exact mapped strike coordinates
     game.ripples.push({
       x: rx,
@@ -1066,6 +1356,22 @@
       alpha: strongStrike ? 0.95 : 0.55,
       color: strongStrike ? "92, 230, 224" : "232, 168, 92",
       side,
+    });
+
+    // Concentric acoustic ripple rings radiating from the barge's marimba resonator bay
+    game.acousticRipples.push({
+      x: barge.position.x,
+      y: barge.position.y,
+      radius: 14,
+      maxRadius: strongStrike ? 116 : hitDampener ? 42 : 68,
+      speed: strongStrike ? 155 : 92,
+      alpha: strongStrike ? 0.75 : 0.45,
+      color: hitDampener
+        ? "224, 108, 117"
+        : strongStrike
+          ? "92, 230, 224"
+          : "232, 168, 92",
+      doubleRing: strongStrike,
     });
 
     // Floating callout communicating strong on-beat vs muffled stall vs off-beat vs weak repeat
@@ -1118,8 +1424,17 @@
       event.preventDefault();
     }
 
+    // Activate Web Audio API on first user keydown gesture
+    SoundEngine.unlock();
+
     if (event.repeat) return;
     keysDown.add(code);
+
+    // Toggle audio mute with V from any state
+    if (code === "KeyV") {
+      SoundEngine.toggleMute();
+      return;
+    }
 
     // Instant R restart from ANY state
     if (code === "KeyR") {
@@ -1194,6 +1509,17 @@
     pointer.x = coords.x;
     pointer.y = coords.y;
     pointer.inside = coords.inside;
+    hoverMuteBtn = coords.inside && pointInRect(coords.x, coords.y, MUTE_BTN_RECT);
+
+    if (hoverMuteBtn) {
+      game.leftCapstan.hover = false;
+      game.rightCapstan.hover = false;
+      menuUi.hoverBadge = "";
+      menuUi.hoverStart = false;
+      overlayUi.hoverBtn = "";
+      canvas.style.cursor = "pointer";
+      return;
+    }
 
     if (currentState === STATES.MENU && coords.inside) {
       menuUi.hoverBadge = getMenuBadgeHit(coords.x, coords.y);
@@ -1251,12 +1577,21 @@
   canvas.addEventListener("mousedown", (event) => {
     if (event.button !== 0) return;
 
+    // Activate Web Audio API on first pointer gesture
+    SoundEngine.unlock();
+
     const coords = getCanvasCoords(event);
     if (!coords.inside) return;
 
     pointer.x = coords.x;
     pointer.y = coords.y;
     pointer.inside = true;
+
+    // Clickable mute toggle pill in top-right corner across all states
+    if (pointInRect(coords.x, coords.y, MUTE_BTN_RECT)) {
+      SoundEngine.toggleMute();
+      return;
+    }
 
     if (currentState === STATES.MENU) {
       const badgeHit = getMenuBadgeHit(coords.x, coords.y);
@@ -1351,6 +1686,9 @@
     const currTooth = Math.floor(node.angle / toothStep);
     if (prevTooth !== currTooth) {
       node.pawlBounce = 1;
+      if (Math.abs(node.angularVelocity) > 0.7 && node.stallTimer <= 0) {
+        SoundEngine.playRatchet(node.side, Math.min(0.6, Math.abs(node.angularVelocity) / 6));
+      }
     }
 
     // Decay taut chain feedback & animate high-frequency snap twang
@@ -1557,13 +1895,20 @@
     barge.movement.bobOffset = Math.sin(barge.movement.bobPhase) * 2.0;
     barge.position.y = nextBaseY + barge.movement.bobOffset;
 
-    // Spawn subtle water wake streaks behind the stern when pulling forward
-    if (barge.velocity.y < -14 && Math.random() < 0.35) {
+    // Spawn layered V-shaped foam wake particles & droplets behind the barge stern
+    const speedMag = Math.hypot(barge.velocity.x, barge.velocity.y);
+    if (speedMag > 10 && Math.random() < Math.min(0.75, 0.25 + speedMag * 0.008)) {
+      const sternY = barge.position.y + BARGE_CONFIG.beam / 2 + 2;
+      const sideSign = Math.random() < 0.5 ? -1 : 1;
+      const isDroplet = Math.random() < 0.45;
       game.wake.push({
-        x: barge.position.x + (Math.random() - 0.5) * 44,
-        y: barge.position.y + BARGE_CONFIG.beam / 2 + 2,
-        w: 10 + Math.random() * 14,
-        alpha: 0.32,
+        x: barge.position.x + sideSign * (10 + Math.random() * 18),
+        y: sternY + Math.random() * 4,
+        vx: sideSign * (14 + Math.random() * 20),
+        vy: game.current.direction * 14 + (barge.velocity.y < 0 ? 22 : -10),
+        w: 8 + Math.random() * 14,
+        r: isDroplet ? 1.6 + Math.random() * 1.8 : 0,
+        alpha: isDroplet ? 0.48 : 0.36,
       });
     }
 
@@ -1586,10 +1931,19 @@
     bgTime += dt;
     game.stateElapsed += dt;
     game.pulse = 0.5 + 0.5 * Math.sin(game.stateElapsed * 2.4);
+    screenFade = Math.max(0, screenFade - dt * 2.8);
 
     // Smoothly animate the ARCADE | HARD slider pill
     const targetSlider = selectedMode === MODES.HARD.id ? 1 : 0;
     menuUi.modeSlider += (targetSlider - menuUi.modeSlider) * Math.min(1, dt * 12);
+
+    // Dynamically modulate ambient water current sound
+    SoundEngine.updateWaterAmbience(
+      currentState === STATES.PLAYING,
+      game.current.phase,
+      Math.abs(game.current.force),
+      game.barge.movement.speed
+    );
 
     if (currentState === STATES.PLAYING) {
       game.elapsed += dt;
@@ -1622,11 +1976,21 @@
 
       for (let i = game.wake.length - 1; i >= 0; i--) {
         const w = game.wake[i];
-        w.y += 18 * dt;
-        w.w += 16 * dt;
-        w.alpha -= 0.75 * dt;
+        w.x += (w.vx || 0) * dt;
+        w.y += (w.vy !== undefined ? w.vy : 18) * dt;
+        w.w += 18 * dt;
+        w.alpha -= 0.72 * dt;
         if (w.alpha <= 0) {
           game.wake.splice(i, 1);
+        }
+      }
+
+      for (let i = game.acousticRipples.length - 1; i >= 0; i--) {
+        const ar = game.acousticRipples[i];
+        ar.radius += ar.speed * dt;
+        ar.alpha = Math.max(0, (1 - ar.radius / ar.maxRadius) * 0.72);
+        if (ar.radius >= ar.maxRadius) {
+          game.acousticRipples.splice(i, 1);
         }
       }
 
@@ -1803,6 +2167,31 @@
     ctx.fillStyle = PALETTE.textMuted;
     ctx.fillText(`${currentFps} FPS (60 Hz step)`, WIDTH - 32, 28);
 
+    // Clickable Web Audio mute toggle pill (top-right across all states)
+    const mb = MUTE_BTN_RECT;
+    const isMuted = SoundEngine.isMuted();
+    ctx.fillStyle = hoverMuteBtn
+      ? "rgba(45, 179, 176, 0.24)"
+      : "rgba(12, 16, 18, 0.78)";
+    ctx.strokeStyle = isMuted
+      ? "rgba(224, 108, 117, 0.65)"
+      : hoverMuteBtn
+        ? PALETTE.tealBright
+        : "rgba(92, 230, 224, 0.35)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(mb.x, mb.y, mb.w, mb.h, 12);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.font = '700 10px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = isMuted ? "#e06c75" : PALETTE.tealBright;
+    ctx.fillText(isMuted ? "🔇 MUTED (V)" : "🔊 SFX ON (V)", mb.x + mb.w / 2, mb.y + mb.h / 2 + 0.5);
+    ctx.textBaseline = "top";
+    ctx.font = '500 13px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+
     if (currentState === STATES.PLAYING) {
       const leftDeg = (((Math.round((game.leftCapstan.angle * 180) / Math.PI) % 360) + 360) % 360);
       const rightDeg = (((Math.round((game.rightCapstan.angle * 180) / Math.PI) % 360) + 360) % 360);
@@ -1814,6 +2203,42 @@
 
       ctx.textAlign = "right";
       ctx.fillText(`TIME: ${game.timeLeft.toFixed(1)}s`, WIDTH - 32, 50);
+
+      // Dual Left / Right Chain-Tension HUD Bar (top-left under SCORE)
+      const tBarW = 82;
+      const tBarH = 6;
+      const tY = 74;
+      const sides = [
+        { label: "L", x: 32, val: game.barge.chainTension.left, stalled: game.leftCapstan.stallTimer > 0 },
+        { label: "R", x: 138, val: game.barge.chainTension.right, stalled: game.rightCapstan.stallTimer > 0 },
+      ];
+      ctx.font = '700 9px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+      ctx.textAlign = "left";
+      ctx.fillStyle = PALETTE.textMuted;
+      ctx.fillText("CHAIN TENSION", 32, tY - 12);
+
+      for (const s of sides) {
+        ctx.fillStyle = "rgba(10, 14, 16, 0.8)";
+        ctx.strokeStyle = s.stalled ? "rgba(224, 108, 117, 0.7)" : "rgba(92, 230, 224, 0.25)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(s.x + 12, tY, tBarW, tBarH, 3);
+        ctx.fill();
+        ctx.stroke();
+
+        const fillColor = s.stalled
+          ? "#e06c75"
+          : s.val > 0.72
+            ? PALETTE.brassBright
+            : PALETTE.tealBright;
+        ctx.fillStyle = fillColor;
+        ctx.beginPath();
+        ctx.roundRect(s.x + 12, tY, Math.max(2, tBarW * Math.min(1, s.val)), tBarH, 3);
+        ctx.fill();
+
+        ctx.fillStyle = s.stalled ? "#e06c75" : PALETTE.textLight;
+        ctx.fillText(s.label, s.x, tY - 1);
+      }
 
       // Left / right capstan & barge state diagnostics
       const b = game.barge;
@@ -3250,15 +3675,42 @@
       rightNode.twangPhase
     );
 
-    // Subtle water wake streaks behind the barge stern
+    // Layered barge wake foam streaks & trailing droplets behind the stern
     ctx.save();
     for (const w of game.wake) {
-      ctx.strokeStyle = `rgba(92, 230, 224, ${Math.max(0, w.alpha)})`;
-      ctx.lineWidth = 1.6;
+      const a = Math.max(0, w.alpha);
+      if (w.r > 0) {
+        ctx.fillStyle = `rgba(180, 245, 242, ${a})`;
+        ctx.beginPath();
+        ctx.arc(w.x, w.y, w.r, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.strokeStyle = `rgba(92, 230, 224, ${a})`;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(w.x - w.w / 2, w.y);
+        ctx.lineTo(w.x + w.w / 2, w.y);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+
+    // Expanding concentric acoustic ripple rings from the marimba barge cargo bay
+    ctx.save();
+    for (const ar of game.acousticRipples) {
+      const a = Math.max(0, ar.alpha);
+      ctx.strokeStyle = `rgba(${ar.color}, ${a})`;
+      ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.moveTo(w.x - w.w / 2, w.y);
-      ctx.lineTo(w.x + w.w / 2, w.y);
+      ctx.arc(ar.x, ar.y, ar.radius, 0, Math.PI * 2);
       ctx.stroke();
+      if (ar.doubleRing && ar.radius > 16) {
+        ctx.strokeStyle = `rgba(202, 164, 92, ${a * 0.65})`;
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.arc(ar.x, ar.y, ar.radius - 10, 0, Math.PI * 2);
+        ctx.stroke();
+      }
     }
     ctx.restore();
 
@@ -3373,13 +3825,27 @@
     ctx.fillStyle = PALETTE.tealMain;
     ctx.fillRect(barX, barY, barW * progress, barH);
 
-    ctx.font = '400 13px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
-    ctx.fillStyle = PALETTE.textMuted;
-    ctx.fillText(
-      "Alternate A/D, ←/→, or Click Left/Right Capstans to Pull Forward (Repeats are Weaker)  |  R: Restart  |  ESC/M: Menu",
-      WIDTH / 2,
-      516
-    );
+    // Styled bottom control-hint strip with keycap pills
+    const stripW = 688;
+    const stripH = 32;
+    const stripX = (WIDTH - stripW) / 2;
+    const stripY = 508;
+    ctx.fillStyle = "rgba(10, 14, 16, 0.72)";
+    ctx.strokeStyle = "rgba(92, 230, 224, 0.2)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(stripX, stripY, stripW, stripH, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    let hx = stripX + 18;
+    const hy = stripY + stripH / 2;
+    hx += drawKeyChip(hx, hy, "A / ←", "Left") + 16;
+    hx += drawKeyChip(hx, hy, "D / →", "Right") + 16;
+    hx += drawKeyChip(hx, hy, "CLICK", "Pulse") + 16;
+    hx += drawKeyChip(hx, hy, "R", "Restart") + 16;
+    hx += drawKeyChip(hx, hy, "V", "Mute") + 16;
+    drawKeyChip(hx, hy, "ESC", "Menu");
 
     ctx.restore();
   }
@@ -3746,6 +4212,14 @@
     }
 
     drawHud();
+
+    // Smooth fade transition veil after state changes / restarts
+    if (screenFade > 0.01) {
+      ctx.save();
+      ctx.fillStyle = `rgba(10, 14, 16, ${screenFade * 0.55})`;
+      ctx.fillRect(0, 0, WIDTH, HEIGHT);
+      ctx.restore();
+    }
   }
 
   function loop(timestamp) {
