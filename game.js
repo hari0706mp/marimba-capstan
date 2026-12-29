@@ -4074,10 +4074,8 @@
     for (const sp of VICTORY_SPARKS) {
       const sy = ((sp.y - bgTime * sp.speedY) % HEIGHT + HEIGHT) % HEIGHT;
       const sx = sp.x + Math.sin(bgTime * 1.4 + sp.phase) * 18;
-      const twinkle = 0.45 + 0.55 * Math.sin(bgTime * 4 + sp.phase);
       const twinkle = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(bgTime * 4 + sp.phase));
       ctx.beginPath();
-      ctx.arc(sx, sy, sp.r * twinkle, 0, Math.PI * 2);
       ctx.arc(sx, sy, Math.max(0.5, sp.r * twinkle), 0, Math.PI * 2);
       ctx.fillStyle = sp.isTeal
         ? `rgba(92, 230, 224, ${0.55 * twinkle})`
