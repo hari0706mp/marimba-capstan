@@ -4141,28 +4141,34 @@
     );
 
     // Grand victory headline with brass-to-teal gradient
-    const titleGrad = ctx.createLinearGradient(WIDTH / 2 - 200, 0, WIDTH / 2 + 200, 0);
+    const titleGrad = ctx.createLinearGradient(WIDTH / 2 - 220, 0, WIDTH / 2 + 220, 0);
     titleGrad.addColorStop(0, teal);
     titleGrad.addColorStop(0.5, "#f5f8ee");
     titleGrad.addColorStop(1, gold);
 
-    ctx.font = '800 44px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.font = '800 32px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
     ctx.fillStyle = "rgba(0, 0, 0, 0.55)";
-    ctx.fillText("GRAND VICTORY", WIDTH / 2, p.y + 84);
+    ctx.fillText("YOU SUCCESSFULLY", WIDTH / 2, p.y + 72);
     ctx.fillStyle = titleGrad;
-    ctx.fillText("GRAND VICTORY", WIDTH / 2, p.y + 81);
+    ctx.fillText("YOU SUCCESSFULLY", WIDTH / 2, p.y + 69);
+
+    ctx.font = '800 40px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.fillStyle = "rgba(0, 0, 0, 0.55)";
+    ctx.fillText("COMPLETED!", WIDTH / 2, p.y + 112);
+    ctx.fillStyle = titleGrad;
+    ctx.fillText("COMPLETED!", WIDTH / 2, p.y + 109);
 
     // Subtitle
-    ctx.font = '600 13px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.font = '600 12px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
     ctx.fillStyle = teal;
     ctx.fillText(
-      "CAMPAIGN COMPLETE  •  RESONANCE CHANNEL MASTERED",
+      "ALL LEVELS CLEARED  •  MARIMBA CAPSTAN MASTERED",
       WIDTH / 2,
-      p.y + 122
+      p.y + 144
     );
 
     // Stats row
-    const statsY = p.y + 186;
+    const statsY = p.y + 198;
     const stats = [
       ["FINALE TIME", `${game.elapsed.toFixed(1)}s`],
       ["FINAL SCORE", `${game.score}`],
@@ -4176,17 +4182,17 @@
       ctx.strokeStyle = "rgba(202, 164, 92, 0.35)";
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.roundRect(cx - colW / 2 + 5, statsY - 28, colW - 10, 56, 7);
+      ctx.roundRect(cx - colW / 2 + 5, statsY - 26, colW - 10, 52, 7);
       ctx.fill();
       ctx.stroke();
 
       ctx.font = '700 9px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
       ctx.fillStyle = PALETTE.textMuted;
-      ctx.fillText(stats[i][0], cx, statsY - 11);
+      ctx.fillText(stats[i][0], cx, statsY - 10);
 
-      ctx.font = '800 19px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+      ctx.font = '800 18px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
       ctx.fillStyle = i % 2 === 0 ? teal : gold;
-      ctx.fillText(stats[i][1], cx, statsY + 11);
+      ctx.fillText(stats[i][1], cx, statsY + 10);
     }
 
     // Buttons
@@ -4199,7 +4205,7 @@
     );
     drawOverlayButton(
       OVERLAY_LAYOUT.winRestartBtn,
-      "REPLAY FINALE (R)",
+      "REPLAY LEVEL 2 (R)",
       gold,
       false,
       overlayUi.hoverBtn === "restart"
