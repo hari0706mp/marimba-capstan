@@ -36,12 +36,12 @@ body {
 }
 
 #gameCanvas {
-  width: 960px;
-  height: 600px;
-  max-width: 100%;
-  max-height: calc(100vh - 32px);
+  width: min(960px, calc(100vw - 32px), calc((100vh - 32px) * 1.6));
+  height: auto;
   aspect-ratio: 960 / 600;
   display: block;
+  touch-action: manipulation;
+  user-select: none;
   background-color: var(--stone-dark);
   border: 2px solid var(--teal-dim);
   border-radius: 6px;

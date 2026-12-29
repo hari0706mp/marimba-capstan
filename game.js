@@ -773,11 +773,11 @@
     HARD: Object.freeze({
       id: "HARD",
       label: "HARD",
-      timeLeft: 35,
+      timeLeft: 42,
       targetScore: 150,
       accent: "#e8a85c",
       bg: "rgba(232, 168, 92, 0.24)",
-      desc: "35s Timer  •  Target 150",
+      desc: "42s Timer  •  Target 150",
     }),
   });
 
@@ -1011,9 +1011,9 @@
     }),
     HARD: Object.freeze({
       floodDuration: 5.0,
-      ebbDuration: 6.5,
+      ebbDuration: 6.2,
       floodStrength: 62,
-      ebbStrength: 86,
+      ebbStrength: 74,
     }),
     rampRate: 2.8,
   });
@@ -1045,8 +1045,8 @@
   function createRhythmState(modeId) {
     const isHard = modeId === MODES.HARD.id;
     return {
-      beatInterval: isHard ? 0.66 : 0.78,
-      tolerance: isHard ? 0.21 : 0.26, // normalized distance to nearest beat (0..0.5)
+      beatInterval: isHard ? 0.68 : 0.78,
+      tolerance: isHard ? 0.23 : 0.26, // normalized distance to nearest beat (0..0.5)
       phase: 0, // 0..1 repeating beat cycle
       beatFlash: 0,
       lastQuality: "", // "ON-BEAT", "OFF-BEAT", "REPEAT"
@@ -1314,7 +1314,7 @@
     }
 
     // Real heavy-barge forward velocity impulse (mass resists sudden motion)
-    const modeScale = game.mode === MODES.HARD.id ? 0.78 : 1.0;
+    const modeScale = game.mode === MODES.HARD.id ? 0.86 : 1.0;
     const levelScale = getActiveLevel().impulseScale;
     const barge = game.barge;
     if (hitDampener) {
@@ -1494,6 +1494,19 @@
   // Clear held keys when the tab loses focus to avoid stuck inputs
   window.addEventListener("blur", () => {
     clearInput();
+  });
+
+  // Reset hover states cleanly on viewport resize (responsive canvas scaling)
+  window.addEventListener("resize", () => {
+    pointer.inside = false;
+    pointer.overCapstan = false;
+    hoverMuteBtn = false;
+    game.leftCapstan.hover = false;
+    game.rightCapstan.hover = false;
+    menuUi.hoverBadge = "";
+    menuUi.hoverStart = false;
+    overlayUi.hoverBtn = "";
+    canvas.style.cursor = "default";
   });
 
   // Reset frame timer when returning to the tab
